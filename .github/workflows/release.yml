@@ -10,12 +10,31 @@ on:
       - "v*"
 
 permissions:
+  actions: read
   contents: write
   packages: write
 
 jobs:
+  # A tag publishes a release page and moves :latest, and nothing else in this
+  # file tests the commit. So the commit must already have passed CI on main.
+  ci-green:
+    name: CI passed on the tagged commit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Find a successful CI run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          n=$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --status success --limit 1 --json databaseId --jq length)
+          if [ "$n" != 1 ]; then
+            echo "::error::no successful CI run for $GITHUB_SHA: push it to main, wait for CI, then tag"
+            exit 1
+          fi
+
   binaries:
     name: binaries
+    needs: ci-green
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -39,21 +58,45 @@ jobs:
           mkdir -p dist
           # CGO stays off, as in the Makefile and the Dockerfile: the binary has
           # to run on a distroless or scratch base without a libc to match.
+          # Not stripped (-s -w): govulncheck reads a stripped binary at package
+          # level and reports findings the symbol-level CI scan rules out, so a
+          # stripped release would fail the repo's own gate in anyone's scanner.
           for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
             os="${target%/*}"; arch="${target#*/}"
             CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build \
-              -ldflags "-s -w -X main.Version=${VERSION} -X main.Commit=${COMMIT} -X main.BuildDate=${BUILD_DATE}" \
+              -ldflags "-X main.Version=${VERSION} -X main.Commit=${COMMIT} -X main.BuildDate=${BUILD_DATE}" \
               -o "dist/sagegw-${os}-${arch}" ./cmd/sagegw
           done
           cd dist && sha256sum sagegw-* > checksums.txt
 
+      # The notes are the tag's CHANGELOG.md section. --generate-notes lists
+      # merged pull requests, and changes reach main by push, so it would list
+      # dependency bumps and nothing else.
+      - name: Release notes
+        run: |
+          # A pre-release (v0.2.0-rc1) takes its own section if it has one,
+          # else the section of the version it leads up to.
+          ver="${GITHUB_REF_NAME#v}"
+          for v in "$ver" "${ver%%-*}"; do
+            awk -v head="## [${v}]" 'index($0, head) == 1 { on = 1; next } on && (/^## \[/ || /^\[.+\]: /) { exit } on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+            grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md" && break
+          done
+          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
+            echo "::error::CHANGELOG.md has no '## [${ver}]' section"
+            exit 1
+          fi
+
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" dist/* --generate-notes --verify-tag
+        run: |
+          pre=""
+          case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* --notes-file "$RUNNER_TEMP/notes.md" --verify-tag $pre
 
   image:
     name: container image
+    needs: ci-green
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -68,9 +111,20 @@ jobs:
       - name: Set up Buildx
         uses: docker/setup-buildx-action@v4
 
-      - name: Short sha
-        id: sha
-        run: echo "sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      # The version, and latest unless it is a pre-release (v0.2.0-rc1). Not
+      # the bare short sha: image.yml already pushed that name for the same
+      # commit, deployments pin it, and a second build under it would change
+      # its digest underneath them.
+      - name: Tags
+        id: tags
+        run: |
+          img="ghcr.io/${{ github.repository }}"
+          {
+            echo "list<<EOF"
+            echo "${img}:${GITHUB_REF_NAME}"
+            case "$GITHUB_REF_NAME" in *-*) ;; *) echo "${img}:latest" ;; esac
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Build and push
         uses: docker/build-push-action@v7
@@ -83,9 +137,4 @@ jobs:
           build-args: |
             VERSION=${{ github.ref_name }}
             COMMIT=${{ github.sha }}
-          # The version, latest, and the bare short sha — the same image under
-          # the name a release has and the name a commit has.
-          tags: |
-            ghcr.io/${{ github.repository }}:${{ github.ref_name }}
-            ghcr.io/${{ github.repository }}:latest
-            ghcr.io/${{ github.repository }}:${{ steps.sha.outputs.sha }}
+          tags: ${{ steps.tags.outputs.list }}
