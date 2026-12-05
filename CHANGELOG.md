@@ -13,6 +13,11 @@ A pre-release tag (`vX.Y.Z-rc1`) uses its own section if there is one, else
 
 ## [Unreleased]
 
+### Changed
+
+- Dependencies: golang.org/x/net v0.63.0 (an HTTP/2 client fix), and with it
+  x/crypto v0.59.0, a tagged release in place of a pseudo-version.
+
 ## [0.1.0] - 2026-12-05
 
 First tagged release. It loads a PATH config unmodified. `ARCHITECTURE.md` holds
