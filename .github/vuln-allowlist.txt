@@ -27,3 +27,14 @@
 # stale on 40890c9. The cosmos ones are still in the module graph through the
 # shannon-sdk, so they may return — if they do, CI fails and someone
 # re-reviews, which is the intended behaviour.
+
+# Added on 2026-12-05: GO-2026-6278, gorilla/websocket v1.5.3 draws the
+# client-side frame mask key from math/rand. In this binary math/rand's global
+# source is the Go runtime's ChaCha8 generator, seeded from the OS per thread,
+# and rand.Seed is a no-op (Go >= 1.24, randseednop), so the key is not
+# predictable. The fix exists only on gorilla's untagged main (pseudo-version
+# v1.5.4-0.20240701034025-d67f41855da4), fourteen commits that also change the
+# server side: 426 on a missing Upgrade header, subprotocol selection, hijack
+# through http.ResponseController. Take it when gorilla tags v1.5.4, then drop
+# this entry.
+GO-2026-6278  # mask key from math/rand; runtime ChaCha8 makes it unpredictable here, fix untagged
