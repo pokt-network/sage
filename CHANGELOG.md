@@ -188,6 +188,9 @@ marked *off* ships disabled; `featureflag/defaults.go` holds every default, and
 
 ### Notes
 
+- Built against **poktroll v0.1.37**. Relay signing is tested against its
+  relay-miner verifier, for an application signing for itself and for a
+  delegated gateway.
 - SAGE is a restructured successor to **PATH**. Bugs from PATH production are
   structurally prevented, listed in `ARCHITECTURE.md` under *Production Lessons
   Baked Into Architecture*.
