@@ -14,7 +14,7 @@ import (
 //
 // A WebSocket supplier was graded on the shape of its frames alone. On mainnet
 // robinhood (2026-10-04) a public checker read a head 3,985 blocks behind from
-// a long-lived connection, nodefleet pushed newHeads more than 100 blocks
+// a long-lived connection, one operator pushed newHeads more than 100 blocks
 // behind in bursts of over 100k a half hour, and every WebSocket key still
 // scored 95-100: a probe passed on any answer, and the head tracker only
 // measured. Behind the stale_response flag, like HTTP:

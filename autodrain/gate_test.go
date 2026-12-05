@@ -248,7 +248,7 @@ func TestEngine_OperatorRateTriggerSeesTheDilutedOperator(t *testing.T) {
 }
 
 // sei's pool is two operators and the rate trigger flags both within minutes
-// of each other (mainnet, 2026-09-16: rpcgate at 0.096, nodefleet at 0.050).
+// of each other (mainnet, 2026-09-16: one at 0.096, the other at 0.050).
 // Draining both would empty the pool, so at most one auto drain is ever live
 // per pool — and the guard has to survive a restart or the leader moving,
 // which means reading the shared drain store rather than one instance's memory.

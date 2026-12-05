@@ -332,7 +332,7 @@ Fingerprint per spec §6 (fnv64 of method + "\x00" + compacted params with `id` 
 
 **Files:** `cmd/sagegw/wire.go` (construct the drain store — Redis when `redisClient != nil`, `Start(ctx)` — `proto.SetDrains`; `App.ConfigPath`; sampler construction and injection into Observe + Admin; collectors registered; `NewAdminAPI` with every new dependency), `ARCHITECTURE.md` (admin section: list the new routes in prose, not counts; flag table row `request_sampler`).
 
-- [ ] Full gate. Boot check against `local/beta-config.yaml` if present: `GET /admin/reputation/drain/pnf-anvil` → `[]`; `POST` drain `pocket.network` → 409 last operator; `POST` drain `purroofgroup.com` 5m → 200 and `sage_drained_operators` shows it; `POST /admin/chain-state/clear/pnf-anvil` → `{"reset":true}`; `POST /admin/reload` → 200 with `applied`/`needs_restart` arrays; `GET /admin/request-sample/pnf-anvil` after 200 relays → summary. Record exact commands.
+- [ ] Full gate. Boot check against `local/beta-config.yaml` if present: `GET /admin/reputation/drain/pnf-anvil` → `[]`; `POST` drain `pocket.network` → 409 last operator; `POST` drain a second operator's domain for 5m → 200 and `sage_drained_operators` shows it; `POST /admin/chain-state/clear/pnf-anvil` → `{"reset":true}`; `POST /admin/reload` → 200 with `applied`/`needs_restart` arrays; `GET /admin/request-sample/pnf-anvil` after 200 relays → summary. Record exact commands.
 - [ ] Commit `feat: wire the admin pass`.
 
 ---

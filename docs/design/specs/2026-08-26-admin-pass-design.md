@@ -214,7 +214,7 @@ Package `traffic`:
   through a real file edit; the sampler proven with a repetitive and a diverse stream.
   Every fix revert-checked; `-race` throughout.
 - Beta: drain `pocket.network` on `pnf-anvil` — refused (last operator); drain
-  `purroofgroup.com` — `sage_drained_operators` shows it, health checks skip it,
+  a second operator's domain — `sage_drained_operators` shows it, health checks skip it,
   release restores; reset `pnf-anvil` — heights repopulate within a cycle; reload after
   editing `hedge_delay` — next relay uses it, `needs_restart` names a changed key.
   The `pocket.network` last-operator check depends on beta's session topology and was not reproducible on 2026-08-27.
