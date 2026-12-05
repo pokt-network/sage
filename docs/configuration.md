@@ -45,10 +45,13 @@ each replica expands from its own environment.
 
 Configures the Redis connection.
 
-Redis is optional everywhere in SAGE. With it, reputation scores, feature
-flags and circuit-breaker state are shared across gateway instances; without
-it each instance keeps its own, which is a smaller pool of experience but a
-working gateway. Nothing on the relay path may hard-require it.
+Redis is optional everywhere in SAGE. With it, feature flags, drains and
+circuit-breaker state are shared across gateway instances, one elected
+instance sends the health-check probes for all of them, and an instance that
+starts adopts the reputation the leader saved there; from then on each
+instance scores from its own traffic. Without it each instance keeps its own
+state, which is a smaller pool of experience but a working gateway. Nothing
+on the relay path may hard-require it.
 
 | Key | Type | Description |
 |---|---|---|

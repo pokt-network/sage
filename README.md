@@ -29,8 +29,9 @@ core in place of PATH's monolith. It loads a PATH config unmodified.
   supplier and routing improves with every relay.
 - **Five transports** — JSON-RPC, REST, CometBFT, WebSocket (incl. subscriptions),
   and gRPC (native + gRPC-Web fallback).
-- **Redis-optional** — shares reputation, flags, and circuit-breaker state across
-  instances when present; runs local-only when not.
+- **Redis-optional** — shares flags, drains and circuit-breaker state across
+  instances when present, and a new instance starts from the reputation the
+  leader saved; runs local-only when not.
 - **PATH-compatible, in three layers** — loads a PATH config unmodified; every
   key it does not honour is reported at startup; the client-visible contract
   (headers, error envelopes, health routes) is a table in
@@ -116,9 +117,9 @@ startup.
 Chain-specific logic (EVM, Cosmos, Solana, TRON, JSON-height chains) lives in QoS plugins behind a
 two-method interface; everything else — block height, archival detection,
 caching — is an optional extension interface, so a new chain implements only
-what it needs. Redis is optional: with it, reputation, feature flags, and
-circuit-breaker state are shared across instances; without it, SAGE runs
-local-only.
+what it needs. Redis is optional: with it, feature flags, drains and circuit-breaker state are
+shared across instances, and a new instance starts from the reputation the
+leader saved; without it, SAGE runs local-only.
 
 `ARCHITECTURE.md` is the source of truth for the design and the reasoning
 behind it. The reference docs — every config key, route and metric — are in

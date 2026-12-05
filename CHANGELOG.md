@@ -130,9 +130,10 @@ marked *off* ships disabled; `featureflag/defaults.go` holds every default, and
   subscription.
 - **Feature flags**, global and per service, defined once in
   `featureflag.DefaultFlags`; config carries only the overrides.
-- **Redis is optional.** With it, flags, drains, bans, health-probe results,
-  circuit-breaker state and reputation are shared across replicas, and only the
-  elected leader sends probes. Sentinel is supported, and a pod joins a Redis that
+- **Redis is optional.** With it, flags, drains, bans, health-probe results and
+  circuit-breaker state are shared across replicas, only the elected leader
+  sends probes, and a replica that starts adopts the reputation the leader saved;
+  after that each replica scores from its own traffic. Sentinel is supported, and a pod joins a Redis that
   was down when it booted. Without Redis, SAGE runs local-only.
 - **Health checks** are config-driven, sent once by the leader and applied fleet
   wide, grouped by the URL each check dials.

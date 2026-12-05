@@ -44,7 +44,8 @@ variable. `GATEWAY_CONFIG` holds the YAML **content**, not a path to it, which
 suits a config delivered as a secret rather than a mounted file.
 
 There is a container image (`make docker_build` locally; `release.yml`
-publishes `ghcr.io/pokt-network/sage:<tag>`, `:latest` and `:<sha7>` on a version tag;
+publishes `ghcr.io/pokt-network/sage:<tag>` on a version tag, and moves `:latest`
+unless the tag is a pre-release; it does not re-push `:<sha7>`, which deployments pin;
 the *Image* workflow (`gh workflow run image.yml --ref <branch>`) publishes
 `ghcr.io/pokt-network/sage:<branch>-<sha7>` and `:<sha7>` from any branch on
 demand without touching `latest`), and a mock backend for running without a full node or
@@ -127,8 +128,9 @@ volumes:
   controller stop routing new connections first.
 - Several replicas behind one Redis share drains, feature flags and health
   probes (only the elected leader sends probe relays; the others apply its
-  results from the `sage:probes` stream). Reputation, method blocks and
-  circuit breakers are per replica by design.
+  results from the `sage:probes` stream), and circuit breakers. A pod that
+  starts adopts the reputation the leader saved in Redis; after that,
+  reputation and method blocks are per replica by design.
 - `SIGHUP` on the container (`kubectl exec … kill -HUP 1`) or `POST
   /admin/reload` applies a changed config file without a restart; the
   response names what took effect and what needs a restart.
@@ -159,8 +161,9 @@ all** — see the "Parsed but not implemented" list in
 SAGE is built so that losing a dependency narrows behaviour instead of stopping
 it. Know which of these you are in before diagnosing a routing problem.
 
-**Redis unreachable.** Reputation, feature flags and circuit-breaker state stop
-being shared between instances; each falls back to its own local view. The
+**Redis unreachable.** Feature flags, drains and circuit-breaker state stop
+being shared between instances, and a pod that starts meanwhile starts with
+cold reputation; each falls back to its own local view. The
 gateway keeps serving. Practically: each instance re-learns which endpoints are
 bad from its own traffic, flags set through the admin API apply only to the
 instance that received the call, and a circuit break opened on one instance

@@ -129,9 +129,11 @@ All plugins share a generic `EndpointStore[T]` and `BlockConsensus` — no code 
 - **Tiers**: T1 (score >= 80), T2 (>= 50), T3 (remaining above minimum)
 - **Probation**: low-score endpoints get limited traffic for recovery. Probation endpoints are prepended to the healthy list, never replace it.
 - **Timeline**: per-endpoint ring buffer of the last 100 events for debugging via admin API
-- **Storage**: in-memory, with a write-behind copy pushed to Redis. The service never
-  reads that copy back — a cache miss answers `initial_score` — so it is for external
-  tooling and for a load path that does not exist yet, not for cross-pod sharing.
+- **Storage**: in-memory, with a write-behind copy pushed to Redis by the
+  health-check leader only (`LeaderOnlyStorage`), so the copy is one replica's
+  coherent view rather than last-writer-wins. A replica reads it back once, at
+  boot (`Hydrate`), adopting fresh entries it does not already hold; after that it
+  scores from its own traffic. It is a warm start, not live cross-pod sharing.
 
 **A score has two terms** (`reputation/rate.go`, and **[`docs/scoring.md`](docs/scoring.md)
 §7** for the decisions and the beta/mainnet data behind them). The *additive* term is
