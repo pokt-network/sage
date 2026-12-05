@@ -1,6 +1,9 @@
 # Automatic operator drains — design
 
-Status: proposal, 2026-09-15. Nothing here is built. Shadow mode ships first.
+Status: built, in package `autodrain`. Proposed 2026-09-15. By default the engine
+runs in shadow: `auto_drain` is off and `auto_drain_shadow` is on, so it records
+the drains it would set and sets none. The defaults are in the table in
+§5; §1 is the case that motivated it.
 
 ## 1. Problem
 
@@ -276,7 +279,7 @@ held for every case in §1. Aggregating signals through Redis is not proposed.
 
 | Guard | Mechanism | Default |
 |---|---|---|
-| Master switch | flag `auto_drain` in `featureflag.DefaultFlags` (`featureflag/defaults.go:82`) | **off** |
+| Master switch | flag `auto_drain` in `featureflag.DefaultFlags` (`featureflag/defaults.go`) | **off** |
 | Shadow | flag `auto_drain_shadow`: evaluate, log, count, never `Set` | **on** |
 | Chain answers | flag `auto_drain_chain_answers`: a `chain_answers` candidate acts only with it on; off, it stays a shadow decision | **off** |
 | Per-service opt-out | the existing per-service flag override on `auto_drain`; nothing new | none |

@@ -20,9 +20,10 @@ core in place of PATH's monolith. It loads a PATH config unmodified.
 - **Composable middleware chain** — every relay concern (parse, cache, retry,
   hedge, circuit-break, select, send, analyse) is one small file, ordered by
   YAML, toggleable per-service at runtime via feature flags.
-- **QoS plugins** for EVM, Cosmos/CometBFT, and Solana behind a two-method
-  interface; block height, archival detection, and caching are opt-in extensions
-  a new chain implements only as needed.
+- **QoS plugins** for EVM, Cosmos/CometBFT, Solana, TRON, and JSON-height
+  chains such as NEAR, behind a two-method interface; block height, archival
+  detection, and caching are opt-in extensions a new chain implements only as
+  needed.
 - **Per-endpoint reputation & heuristics** — responses are graded and attributed
   (Supplier / Blockchain / Client), so a reverted call never penalizes a healthy
   supplier and routing improves with every relay.
@@ -34,6 +35,23 @@ core in place of PATH's monolith. It loads a PATH config unmodified.
   key it does not honour is reported at startup; the client-visible contract
   (headers, error envelopes, health routes) is a table in
   [`docs/path-compat.md`](docs/path-compat.md), each row pinned by a test.
+
+## Install
+
+Tagged releases publish linux and darwin binaries (amd64 and arm64) with
+checksums on the [releases page](https://github.com/pokt-network/sage/releases),
+and a multi-arch image. `:latest` is the newest release that is not a
+pre-release.
+
+```bash
+docker run --rm -p 3069:3069 \
+  -v "$PWD/config.yaml:/etc/sage/config.yaml:ro" \
+  ghcr.io/pokt-network/sage:latest -config /etc/sage/config.yaml
+```
+
+In production, pin a release tag (`:vX.Y.Z`) rather than `:latest`.
+
+The binary reports its version at startup; include it in a bug report.
 
 ## Quick start
 
@@ -95,7 +113,7 @@ falling back to `relay.DefaultChainOrder()`, and load-bearing invariants (e.g.
 endpoint selection must sit inside retry so rotation works) are enforced at
 startup.
 
-Chain-specific logic (EVM, Cosmos, Solana) lives in QoS plugins behind a
+Chain-specific logic (EVM, Cosmos, Solana, TRON, JSON-height chains) lives in QoS plugins behind a
 two-method interface; everything else — block height, archival detection,
 caching — is an optional extension interface, so a new chain implements only
 what it needs. Redis is optional: with it, reputation, feature flags, and

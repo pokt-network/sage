@@ -19,9 +19,12 @@ Hand-written, because reasoning is not generable.
 | Document | Audience |
 |---|---|
 | [operations.md](operations.md) | running SAGE: exposure, degraded modes, runbook, what to alert on |
+| [scoring.md](scoring.md) | how reputation scores endpoints and parties, and why |
+| [auto-drain.md](auto-drain.md) | the auto-drain engine: what it proposes, when it acts, how to run it in shadow |
+| [path-compat.md](path-compat.md) | the contract with PATH and operators, each rule held by a test |
 | [middleware.md](middleware.md) | adding a middleware — the main extension seam |
 | [qos-plugins.md](qos-plugins.md) | adding a chain |
-| [next-steps.md](next-steps.md) | the open work queue, for whoever picks up next |
+| [design/](design/) | dated design specs and plans; a record of decisions, not maintained as reference |
 
 ## Elsewhere in the repo
 
