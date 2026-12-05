@@ -158,7 +158,9 @@ func main() {
 		}
 	}
 
-	logger.Info("SAGE gateway initialized",
+	// On the reporter, not the logger: the version is what a bug report asks
+	// for, and production runs at a level that would drop an Info line.
+	report.Warn("SAGE gateway initialized",
 		"version", versionInfo,
 		"build_date", BuildDate,
 		"services", len(services),
