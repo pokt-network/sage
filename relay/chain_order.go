@@ -15,6 +15,7 @@ const (
 	MWMetrics          = "metrics"
 	MWParse            = "parse"
 	MWValidate         = "validate"
+	MWMethodFilter     = "method_filter"
 	MWCache            = "cache"
 	MWBatch            = "batch"
 	MWSingleflight     = "singleflight"
@@ -46,6 +47,9 @@ func DefaultChainOrder() []string {
 		MWClientIP,
 		MWParse,
 		MWValidate,
+		// Before everything that could answer or fan out: a blocked method
+		// gets no cache hit, no batch sub-relay and no supplier.
+		MWMethodFilter,
 		// After parse: the deadline is resolved per service, and the service
 		// is what parse sets. Before cache/batch: the deadline must cover the
 		// fan-out and every attempt inside it.
@@ -95,6 +99,11 @@ func DefaultChainOrder() []string {
 //   - timeout must precede batch and retry (the deadline has to cover the
 //     fan-out and every attempt; inside either it would bound one sub-relay
 //     or one attempt and let the request as a whole run on).
+//   - parse must precede method_filter (it matches the payloads parse
+//     sets), and method_filter must precede quorum, cache, batch and
+//     send_relay: a blocked method must not be answered from cache, fanned
+//     out, or sent, and inside batch the filter would see one sub-relay and
+//     write its rejection over the batch's response.
 //   - select_endpoint must precede send_relay (SendRelay reads ctx.Endpoint).
 //   - retry must precede select_endpoint (retry needs to re-select on each
 //     attempt; if it were inside, rotation wouldn't work).
@@ -153,6 +162,12 @@ func ValidateChainOrder(names []string) error {
 		{MWParse, MWSelectEndpoint, "select_endpoint reads ServiceID"},
 		{MWParse, MWSendRelay, "send_relay needs parsed payload"},
 		{MWParse, MWHeuristic, "heuristic keys on method"},
+
+		{MWParse, MWMethodFilter, "method_filter matches the payloads parse sets"},
+		{MWMethodFilter, MWQuorum, "a blocked method must not be sent to a quorum of operators"},
+		{MWMethodFilter, MWCache, "a blocked method must not be answered from cache"},
+		{MWMethodFilter, MWBatch, "method_filter refuses the whole batch; inside it sees one sub-relay"},
+		{MWMethodFilter, MWSendRelay, "a blocked method must not reach a supplier"},
 
 		{MWSelectEndpoint, MWSendRelay, "send_relay reads ctx.Endpoint from select_endpoint"},
 		{MWHeuristic, MWSendRelay, "heuristic wraps send_relay to analyze the response"},

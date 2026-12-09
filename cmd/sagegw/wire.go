@@ -887,6 +887,10 @@ func Build(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, 
 	mwReg.Register(relay.MWValidate, func() relay.Middleware {
 		return middleware.Validate(cfg.Gateway.AllServices())
 	})
+	blockedMethods := func(serviceID domain.ServiceID) string {
+		return tuningStore.String(tuning.KnobBlockedMethods, serviceID, "")
+	}
+	mwReg.Register(relay.MWMethodFilter, func() relay.Middleware { return middleware.MethodFilter(blockedMethods) })
 	mwReg.Register(relay.MWQuorum, func() relay.Middleware {
 		return middleware.Quorum(flags, proto, repSvc, recorder)
 	})
@@ -1209,6 +1213,7 @@ func Build(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, 
 			DenyMessage: func(serviceID domain.ServiceID) string {
 				return tuningStore.String(tuning.KnobWSDenyMessage, serviceID, "")
 			},
+			BlockedMethods: blockedMethods,
 			NotificationBudget: func(serviceID domain.ServiceID) int {
 				return tuningStore.Int(tuning.KnobWSMaxNotificationsPerSecond, serviceID, 0)
 			},

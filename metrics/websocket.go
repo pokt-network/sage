@@ -45,6 +45,8 @@ type WebSocketMetrics struct {
 	unresponsive *prometheus.CounterVec
 	rejected     *prometheus.CounterVec
 	denied       *prometheus.CounterVec
+	blocked      *prometheus.CounterVec
+	rules        *labelPolicy
 	budgetClosed *prometheus.CounterVec
 	rebinds      *prometheus.CounterVec
 	stalls       *prometheus.CounterVec
@@ -83,7 +85,7 @@ const (
 // default registry. knownServices bounds the service_id label.
 func NewWebSocketMetrics(knownServices []domain.ServiceID) *WebSocketMetrics {
 	m := newWebSocketMetrics(knownServices)
-	prometheus.MustRegister(m.connections, m.frames, m.bytes, m.closes, m.unresponsive, m.rejected, m.denied, m.budgetClosed, m.rebinds, m.stalls,
+	prometheus.MustRegister(m.connections, m.frames, m.bytes, m.closes, m.unresponsive, m.rejected, m.denied, m.blocked, m.budgetClosed, m.rebinds, m.stalls,
 		m.supplierFrames, m.supplierNotifications, m.supplierConnections, m.supplierTenure, m.duplicateGap, m.probes,
 		m.subscribeAcks, m.headLag, m.headDelay, m.headMismatch, m.shareCap, m.sessionEndActions, m.sessionEndBlocksPast, m.reissued, m.retyped, m.clientTypes, m.openPhases, m.answers)
 	return m
@@ -96,6 +98,7 @@ func newWebSocketMetrics(knownServices []domain.ServiceID) *WebSocketMetrics {
 		operators: cappedLabel(maxWSOperatorLabels),
 		owners:    cappedLabel(maxWSOwnerLabels),
 		topics:    cappedLabel(maxWSTopicLabels),
+		rules:     cappedLabel(maxWSTopicLabels),
 		probes: prometheus.NewCounterVec(
 			prometheus.CounterOpts{
 				Namespace: "sage",
@@ -322,6 +325,14 @@ func newWebSocketMetrics(knownServices []domain.ServiceID) *WebSocketMetrics {
 			},
 			[]string{"service_id", "topic"},
 		),
+		blocked: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Namespace: "sage",
+				Name:      "websocket_blocked_methods_total",
+				Help:      "WebSocket requests the gateway answered with a JSON-RPC error instead of sending on because the service's relay.blocked_methods knob names their method, by service and the list entry that matched. No supplier saw them. The HTTP half is sage_client_requests_total with status=\"403\".",
+			},
+			[]string{"service_id", "rule"},
+		),
 		budgetClosed: prometheus.NewCounterVec(
 			prometheus.CounterOpts{
 				Namespace: "sage",
@@ -341,6 +352,12 @@ func (m *WebSocketMetrics) BudgetClosed(serviceID domain.ServiceID, topic string
 // SubscriptionDenied counts a subscribe the gateway answered itself.
 func (m *WebSocketMetrics) SubscriptionDenied(serviceID domain.ServiceID, topic string) {
 	m.denied.WithLabelValues(m.services.serviceValue(serviceID), m.topics.value(topic)).Inc()
+}
+
+// MethodBlocked counts a request the gateway answered itself because rule, an
+// entry of the service's relay.blocked_methods, names its method.
+func (m *WebSocketMetrics) MethodBlocked(serviceID domain.ServiceID, rule string) {
+	m.blocked.WithLabelValues(m.services.serviceValue(serviceID), m.rules.value(rule)).Inc()
 }
 
 // Rejected counts an upgrade refused before a bridge existed.

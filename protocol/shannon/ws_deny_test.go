@@ -101,19 +101,24 @@ func TestWSOpen_RebindClosesASubscriptionNowDenied(t *testing.T) {
 	)
 	for _, tc := range []struct {
 		name    string
-		flip    string
+		flip    string // the flag turned on after the subscribe, "" for none
+		block   string // relay.blocked_methods set after the subscribe
 		message string // the service's deny message, "" for unset
 		closed  bool
 		reason  string
 	}{
-		{"its flag turned on", featureflag.FlagWSDenyPendingTransactions, "", true, "subscription no longer served on this endpoint"},
-		{"its flag turned on, a message set", featureflag.FlagWSDenyPendingTransactions, "Service limit reached, please redirect request to https://example.com/v1/eth", true,
+		{"its flag turned on", featureflag.FlagWSDenyPendingTransactions, "", "", true, "subscription no longer served on this endpoint"},
+		{"its flag turned on, a message set", featureflag.FlagWSDenyPendingTransactions, "", "Service limit reached, please redirect request to https://example.com/v1/eth", true,
 			"Service limit reached, please redirect request to https://example.com/v1/eth"},
-		{"another feed's flag turned on", featureflag.FlagWSDenyUnfilteredLogs, "", false, ""},
+		{"another feed's flag turned on", featureflag.FlagWSDenyUnfilteredLogs, "", "", false, ""},
+		{"its method blocked", "", "eth_subscribe", "", true, "subscription no longer served on this endpoint"},
+		{"another method blocked", "", "anvil_*", "", false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newTwoSuppliers(t, nil)
 			f.r.deps.DenyMessage = func(domain.ServiceID) string { return tc.message }
+			store := tuning.NewStore()
+			f.r.deps.BlockedMethods = func(id domain.ServiceID) string { return store.String(tuning.KnobBlockedMethods, id, "") }
 			client := f.dial()
 			for _, frame := range []string{subscribe, read} {
 				if err := client.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
@@ -124,8 +129,15 @@ func TestWSOpen_RebindClosesASubscriptionNowDenied(t *testing.T) {
 			for f.spy.clientFrames() < 2 && time.Now().Before(deadline) {
 				time.Sleep(10 * time.Millisecond)
 			}
-			if err := f.flags.Set(context.Background(), tc.flip, true); err != nil {
-				t.Fatal(err)
+			if tc.flip != "" {
+				if err := f.flags.Set(context.Background(), tc.flip, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.block != "" {
+				if err := store.Set(tuning.KnobBlockedMethods, "eth", tc.block); err != nil {
+					t.Fatal(err)
+				}
 			}
 			// The silent supplier never answers the read: past the relay
 			// timeout the connection rebinds.
@@ -161,7 +173,7 @@ func TestWSDenyMessage(t *testing.T) {
 	f := newTwoSuppliers(t, map[string]bool{featureflag.FlagWSDenyPendingTransactions: true, featureflag.FlagWSDenyUnfilteredLogs: true})
 	store := tuning.NewStore()
 	f.r.deps.DenyMessage = func(id domain.ServiceID) string { return store.String(tuning.KnobWSDenyMessage, id, "") }
-	deny := f.r.subscribeDenial("eth")
+	deny := f.r.clientAnswer("eth")
 	const (
 		pending = `{"jsonrpc":"2.0","id":1,"method":"eth_subscribe","params":["newPendingTransactions"]}`
 		allLogs = `{"jsonrpc":"2.0","id":2,"method":"eth_subscribe","params":["logs"]}`
@@ -219,5 +231,81 @@ func TestWSDenyMessage(t *testing.T) {
 	}
 	if _, msg := answer(pending); msg != long {
 		t.Errorf("the JSON-RPC message was cut: %d bytes, want %d", len(msg), len(long))
+	}
+}
+
+// A blocked method is answered by the gateway on the client's own id and
+// never sent to a supplier, alone, behind a duplicate key or in a batch; the
+// list is read per frame, so a block set after the client connected holds on
+// its next frame and lifting it lets the same frame through.
+func TestWSOpen_BlockedMethodsNeverReachASupplier(t *testing.T) {
+	const (
+		reset    = `{"jsonrpc":"2.0","id":11,"method":"anvil_reset","params":[]}`
+		dupKey   = `{"jsonrpc":"2.0","id":12,"method":"eth_chainId","method":"hardhat_reset"}`
+		batch    = `[{"jsonrpc":"2.0","id":21,"method":"eth_blockNumber","params":[]},{"jsonrpc":"2.0","id":22,"method":"anvil_reset"}]`
+		resetErr = `{"jsonrpc":"2.0","id":11,"error":{"code":-32600,"message":"method not available on this endpoint (blocked: anvil_reset)"}}`
+		capKey   = `{"jsonrpc":"2.0","id":13,"Method":"anvil_reset"}`
+		capErr   = `{"jsonrpc":"2.0","id":13,"error":{"code":-32600,"message":"method not available on this endpoint (blocked: anvil_reset)"}}`
+		dupErr   = `{"jsonrpc":"2.0","id":12,"error":{"code":-32600,"message":"method not available on this endpoint (blocked: hardhat_*)"}}`
+		batchErr = `[{"jsonrpc":"2.0","id":21,"error":{"code":-32600,"message":"batch not sent: it holds a method this endpoint does not serve"}},` +
+			`{"jsonrpc":"2.0","id":22,"error":{"code":-32600,"message":"method not available on this endpoint (blocked: anvil_reset)"}}]`
+	)
+	f := newTwoSuppliers(t, nil)
+	store := tuning.NewStore()
+	f.r.deps.BlockedMethods = func(id domain.ServiceID) string { return store.String(tuning.KnobBlockedMethods, id, "") }
+	client := f.dial()
+	send := func(frame string) {
+		t.Helper()
+		if err := client.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Blocked after the connection opened.
+	if err := store.Set(tuning.KnobBlockedMethods, "eth", "anvil_reset,hardhat_*"); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []struct{ frame, answer string }{{reset, resetErr}, {dupKey, dupErr}, {capKey, capErr}, {batch, batchErr}} {
+		send(d.frame)
+		_ = client.SetReadDeadline(time.Now().Add(3 * time.Second))
+		_, got, err := client.ReadMessage()
+		if err != nil {
+			t.Fatalf("no answer to %s: %v", d.frame, err)
+		}
+		if string(got) != d.answer {
+			t.Errorf("answered %s, want %s", got, d.answer)
+		}
+	}
+	// A binary frame carrying the same request is the same request.
+	if err := client.WriteMessage(websocket.BinaryMessage, []byte(reset)); err != nil {
+		t.Fatal(err)
+	}
+	_ = client.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, got, err := client.ReadMessage(); err != nil || string(got) != resetErr {
+		t.Errorf("binary frame answered %s (%v), want %s", got, err, resetErr)
+	}
+	// The answers above came back after their frames were routed, so anything
+	// sent upstream for them would already be counted.
+	if n := f.spy.clientFrames(); n != 0 {
+		t.Fatalf("%d frames sent to a supplier for blocked methods, want 0", n)
+	}
+
+	// Each one is counted by the list entry that refused it.
+	f.spy.mu.Lock()
+	counted := strings.Join(f.spy.blocked, ",")
+	f.spy.mu.Unlock()
+	if want := "eth|anvil_reset,eth|hardhat_*,eth|anvil_reset,eth|anvil_reset,eth|anvil_reset"; counted != want {
+		t.Errorf("blocks counted %s, want %s", counted, want)
+	}
+
+	// Lifted: the same frame goes to the supplier.
+	store.Delete(tuning.KnobBlockedMethods, "eth")
+	send(reset)
+	deadline := time.Now().Add(3 * time.Second)
+	for f.spy.clientFrames() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if f.spy.clientFrames() == 0 {
+		t.Error("the frame was not sent to a supplier after the block was lifted")
 	}
 }

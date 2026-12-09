@@ -22,6 +22,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/pokt-network/sage/methodfilter"
 )
 
 // Kind is a knob's value type. It decides how a submitted string is parsed and
@@ -133,6 +135,9 @@ const (
 	// KnobAutoDrainPeerRatio is how many times its peers' median failure an
 	// auto-drain candidate's must be to stand out from the pool.
 	KnobAutoDrainPeerRatio = "autodrain.peer_ratio"
+	// KnobBlockedMethods is the JSON-RPC methods the gateway refuses instead
+	// of relaying, per service as well as globally (package methodfilter).
+	KnobBlockedMethods = "relay.blocked_methods"
 )
 
 // Knob describes one overridable setting.
@@ -154,6 +159,9 @@ type Knob struct {
 	// Require lists what a KindString value must contain, such as the
 	// placeholders a message template is rendered from.
 	Require []string `json:"require,omitempty"`
+	// Validate, when set, refuses a KindString value the length bounds
+	// accept but its reader could not act on as the operator meant.
+	Validate func(string) error `json:"-"`
 }
 
 // Knobs is the registry: every setting that can be overridden at runtime.
@@ -162,6 +170,17 @@ type Knob struct {
 // used — see the closures in cmd/sagegw.Build. A knob registered but never read
 // is worse than no knob at all.
 var Knobs = []Knob{
+	{
+		Name: KnobBlockedMethods,
+		Kind: KindString,
+		// A per-service value replaces the global one rather than adding to
+		// it, as every knob does: say so, because a list invites the guess.
+		Description: "JSON-RPC methods refused instead of relayed, comma-separated: a method name, or a prefix ending in * (\"anvil_*,hardhat_*,evm_mine\"). Case is ignored. A call addressed by URL path (CometBFT's GET /status) is matched on that path. An HTTP request naming one gets 403 with JSON-RPC -32600 and data.blocked_method_rule, and a batch holding one is refused whole; a WebSocket frame gets the same error and is not sent on, on connections already open too. No supplier is asked. A per-service value replaces the global list for that service, it is not added to it. Unset: nothing is blocked. The HTTP half is the method_filter middleware: under a gateway_config.middleware_chain that does not name it, only WebSocket is filtered.",
+		Min:         1,
+		Max:         4000,
+		Unit:        "characters",
+		Validate:    methodfilter.Validate,
+	},
 	{
 		Name:        KnobWSDuplicateMajorShare,
 		Kind:        KindFloat,
@@ -523,6 +542,11 @@ func Parse(name, raw string) (Value, error) {
 		for _, want := range knob.Require {
 			if !strings.Contains(raw, want) {
 				return Value{}, fmt.Errorf("%s: %q must contain %s", name, raw, want)
+			}
+		}
+		if knob.Validate != nil {
+			if err := knob.Validate(raw); err != nil {
+				return Value{}, fmt.Errorf("%s: %w", name, err)
 			}
 		}
 		return Value{Raw: raw}, nil

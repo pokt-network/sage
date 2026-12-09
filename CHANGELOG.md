@@ -13,6 +13,19 @@ A pre-release tag (`vX.Y.Z-rc1`) uses its own section if there is one, else
 
 ## [Unreleased]
 
+### Added
+
+- `relay.blocked_methods` tuning knob: JSON-RPC methods the gateway refuses
+  instead of relaying, as comma-separated names or `prefix*`
+  (`anvil_*,hardhat_*`), per service or globally, set at runtime through
+  `PUT /admin/tuning/relay.blocked_methods[/{serviceID}]`. HTTP answers 403 with
+  JSON-RPC `-32600` (the new `method_filter` middleware; a batch holding a
+  blocked method is refused whole); a WebSocket frame gets the same error and is
+  not sent on, counted in `sage_websocket_blocked_methods_total`. A call
+  addressed by URL path (CometBFT's `GET /status`) is matched on that path. A
+  config that sets `gateway_config.middleware_chain` must name
+  `method_filter` for the HTTP half to run.
+
 ### Changed
 
 - Dependencies: golang.org/x/net v0.63.0 (an HTTP/2 client fix), and with it

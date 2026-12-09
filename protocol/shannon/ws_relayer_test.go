@@ -524,12 +524,19 @@ type spyWSMetrics struct {
 	answers        []string // operator
 	phases         []string
 	denied         []string // service|topic
+	blocked        []string // service|rule
 	budgetClosed   []string // service|topic
 }
 
 func (s *spyWSMetrics) BudgetClosed(sid domain.ServiceID, topic string) {
 	s.mu.Lock()
 	s.budgetClosed = append(s.budgetClosed, string(sid)+"|"+topic)
+	s.mu.Unlock()
+}
+
+func (s *spyWSMetrics) MethodBlocked(sid domain.ServiceID, rule string) {
+	s.mu.Lock()
+	s.blocked = append(s.blocked, string(sid)+"|"+rule)
 	s.mu.Unlock()
 }
 

@@ -95,6 +95,12 @@ type WSRelayerDeps struct {
 	// the built-in wording.
 	DenyMessage func(domain.ServiceID) string
 
+	// BlockedMethods is a service's blocked JSON-RPC methods in
+	// methodfilter's format, read on every client frame so a change reaches
+	// connections already open; a frame naming one is answered with an error
+	// and not sent on (ws_deny.go). Nil or "" blocks nothing.
+	BlockedMethods func(domain.ServiceID) string
+
 	// NotificationBudget is a service's most supplier notifications a second
 	// one client connection may draw, averaged over wsBudgetWindow; over it
 	// the connection is closed with 1008 (ws_budget.go). Nil or 0 is none.
@@ -166,6 +172,7 @@ type WSMetrics interface {
 	SupplierAnswer(serviceID domain.ServiceID, operator string, took time.Duration)
 	OpenPhase(serviceID domain.ServiceID, phase string, took time.Duration)
 	SubscriptionDenied(serviceID domain.ServiceID, topic string)
+	MethodBlocked(serviceID domain.ServiceID, rule string)
 	BudgetClosed(serviceID domain.ServiceID, topic string)
 }
 
@@ -535,9 +542,7 @@ func (r *WSRelayer) Open(ctx context.Context, serviceID domain.ServiceID, req *h
 	if r.deps.Metrics != nil {
 		bridgeOpts = append(bridgeOpts, websockets.WithObserver(r.deps.Metrics.ForService(serviceID)))
 	}
-	if deny := r.subscribeDenial(serviceID); deny != nil {
-		bridgeOpts = append(bridgeOpts, websockets.WithClientAnswer(deny))
-	}
+	bridgeOpts = append(bridgeOpts, websockets.WithClientAnswer(r.clientAnswer(serviceID)))
 	// Data-staleness is an endpoint loss the socket does not report: live
 	// subscriptions and nothing delivered for them in wsStallTimeout while
 	// pings are still answered. Handled exactly like a dead socket — the

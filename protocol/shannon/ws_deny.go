@@ -13,6 +13,7 @@ import (
 
 	"github.com/pokt-network/sage/domain"
 	"github.com/pokt-network/sage/featureflag"
+	"github.com/pokt-network/sage/methodfilter"
 	"github.com/pokt-network/sage/qos"
 )
 
@@ -31,67 +32,102 @@ var wsFeedDenials = map[qos.SubscribeFeed]wsFeedDenial{
 	qos.FeedAllLogs:             {featureflag.FlagWSDenyUnfilteredLogs, -32602, "logs subscriptions need an address or topics filter on this endpoint"},
 }
 
-// subscribeDenial returns serviceID's answer to a client frame the bridge
-// keeps from the supplier (websockets.WithClientAnswer): a JSON-RPC error for
-// a subscribe to a feed whose flag is on for the service, nil for any other
-// frame. Nil when the service's plugin classifies no subscriptions.
+// clientAnswer returns serviceID's answer to a client frame the bridge keeps
+// from the supplier (websockets.WithClientAnswer): a JSON-RPC error for a
+// method the service blocks (BlockedMethods) and for a subscribe to a feed
+// whose flag is on for the service, nil for any other frame. It is installed
+// on every connection and reads both on every frame, so a block set after the
+// client connected is in force on its next frame.
 //
-// A batch holding a denied subscribe is answered whole and sent nowhere: its
+// A batch holding a refused request is answered whole and sent nowhere: its
 // other members get an error saying the batch was not sent, since a supplier
 // cannot be asked for part of it.
-func (r *WSRelayer) subscribeDenial(serviceID domain.ServiceID) func([]byte) []byte {
+func (r *WSRelayer) clientAnswer(serviceID domain.ServiceID) func([]byte) []byte {
 	classifier := r.classifier(serviceID)
-	if classifier == nil {
-		return nil
-	}
-	// denial answers one request, "" when it is not denied.
-	denial := func(frame []byte) string {
+	// denial answers one request, "" when it is not refused; notSent is what
+	// the other members of its batch are told.
+	denial := func(blocked string, frame []byte) (answer, notSent string) {
+		if rule := methodfilter.Blocked(blocked, frame); rule != "" {
+			if r.deps.Metrics != nil {
+				r.deps.Metrics.MethodBlocked(serviceID, rule)
+			}
+			return jsonRPCError(qos.JSONRPCRequestID(frame), -32600, jsonString("method not available on this endpoint (blocked: "+rule+")")),
+				`"batch not sent: it holds a method this endpoint does not serve"`
+		}
+		if classifier == nil {
+			return "", ""
+		}
 		info, d, denied := r.deniedSubscribe(classifier, serviceID, frame)
 		if !denied {
-			return ""
+			return "", ""
 		}
 		if r.deps.Metrics != nil {
 			r.deps.Metrics.SubscriptionDenied(serviceID, info.Topic)
 		}
-		return jsonRPCError(info.RequestID, d.code, jsonString(cmp.Or(r.denyMessage(serviceID), d.message)))
+		return jsonRPCError(info.RequestID, d.code, jsonString(cmp.Or(r.denyMessage(serviceID), d.message))),
+			`"batch not sent: it holds a subscription this endpoint does not serve"`
 	}
 	return func(data []byte) []byte {
+		blocked := r.blockedMethods(serviceID)
+		if classifier == nil && blocked == "" {
+			return nil
+		}
 		frame := gjson.ParseBytes(data)
 		if !frame.IsArray() {
-			if answer := denial(data); answer != "" {
+			if answer, _ := denial(blocked, data); answer != "" {
 				return []byte(answer)
 			}
 			return nil
 		}
-		var answers []string
-		denied := false
-		for _, member := range frame.Array() {
-			raw := []byte(member.Raw)
-			if answer := denial(raw); answer != "" {
-				answers, denied = append(answers, answer), true
-			} else if id := qos.JSONRPCRequestID(raw); id != "" {
-				answers = append(answers, jsonRPCError(id, -32600, `"batch not sent: it holds a subscription this endpoint does not serve"`))
+		members := frame.Array()
+		answers := make([]string, len(members))
+		var notSent string
+		for i, member := range members {
+			if answer, why := denial(blocked, []byte(member.Raw)); answer != "" {
+				answers[i], notSent = answer, cmp.Or(notSent, why)
 			}
 		}
-		if !denied {
+		if notSent == "" {
 			return nil
 		}
-		return []byte("[" + strings.Join(answers, ",") + "]")
+		for i, member := range members {
+			if answers[i] != "" {
+				continue
+			}
+			if id := qos.JSONRPCRequestID([]byte(member.Raw)); id != "" {
+				answers[i] = jsonRPCError(id, -32600, notSent)
+			}
+		}
+		return []byte("[" + strings.Join(slices.DeleteFunc(answers, func(a string) bool { return a == "" }), ",") + "]")
 	}
 }
 
 // holdsDeniedSubscription reports whether the subscriptions a rebind would
-// replay include one serviceID's flags now deny: a flag turned on after the
-// client subscribed.
+// replay include one serviceID now refuses: a feed whose flag was turned on, or
+// a subscribe method added to BlockedMethods, after the client subscribed.
 func (r *WSRelayer) holdsDeniedSubscription(serviceID domain.ServiceID, subs *qos.SubscriptionRegistry) bool {
-	classifier := r.classifier(serviceID)
-	if classifier == nil {
+	classifier, blocked := r.classifier(serviceID), r.blockedMethods(serviceID)
+	if classifier == nil && blocked == "" {
 		return false
 	}
 	return slices.ContainsFunc(subs.Subscribes(), func(frame []byte) bool {
+		if methodfilter.Blocked(blocked, frame) != "" {
+			return true
+		}
+		if classifier == nil {
+			return false
+		}
 		_, _, denied := r.deniedSubscribe(classifier, serviceID, frame)
 		return denied
 	})
+}
+
+// blockedMethods is serviceID's blocked-method list, "" for none.
+func (r *WSRelayer) blockedMethods(serviceID domain.ServiceID) string {
+	if r.deps.BlockedMethods == nil {
+		return ""
+	}
+	return r.deps.BlockedMethods(serviceID)
 }
 
 // deniedSubscribe reads frame and reports whether it is a subscribe to a feed

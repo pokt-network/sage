@@ -234,3 +234,25 @@ func TestParse_StringKnob(t *testing.T) {
 		t.Errorf("bsc = %q, want the base", got)
 	}
 }
+
+// relay.blocked_methods is refused when its reader could not act on it as
+// meant: a bare * would block a whole service, an empty entry is a typo.
+func TestBlockedMethodsKnobValidatesItsList(t *testing.T) {
+	for _, ok := range []string{"anvil_reset", "anvil_*, hardhat_*,evm_mine"} {
+		if _, err := Parse(KnobBlockedMethods, ok); err != nil {
+			t.Errorf("Parse(%q) = %v, want it accepted", ok, err)
+		}
+	}
+	for _, bad := range []string{"*", "anvil_reset,", "an*vil", "anvil reset"} {
+		if _, err := Parse(KnobBlockedMethods, bad); err == nil {
+			t.Errorf("Parse(%q) accepted, want an error", bad)
+		}
+	}
+	s := NewStore()
+	if err := s.Set(KnobBlockedMethods, "eth", "*"); err == nil {
+		t.Error("Set stored a bare *")
+	}
+	if got := s.String(KnobBlockedMethods, "eth", ""); got != "" {
+		t.Errorf("a refused list is in force: %q", got)
+	}
+}
