@@ -310,3 +310,19 @@ func TestExternalBlockFetcher_FailureCountedAndStateChangeLogged(t *testing.T) {
 		t.Fatalf("a successful poll must not count as a failure, got %d", counter.n)
 	}
 }
+
+// An external source's answer is read up to externalBodyCap and no further:
+// a height the cap cut off is an error, where the whole body used to be read
+// whatever its size.
+func TestExternalBlockFetcher_AnswerIsReadUpToTheCap(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,` + strings.Repeat(" ", externalBodyCap) + `"result":"0x64"}`))
+	}))
+	defer server.Close()
+
+	src := config.ExternalBlockSource{URL: server.URL, Type: "json_rpc"}
+	f := NewExternalBlockFetcher("eth", []config.ExternalBlockSource{src}, slog.Default())
+	if h, err := f.fetchOne(context.Background(), src); err == nil {
+		t.Fatalf("height %d read from past the cap", h)
+	}
+}

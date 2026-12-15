@@ -560,3 +560,47 @@ func TestBlockConsensus_BeyondHead(t *testing.T) {
 		}
 	}
 }
+
+// One party a few allowances ahead of every other does not set the head. It
+// used to: the outlier cap is three allowances above the anchor and the
+// height filter drops an endpoint one allowance behind the head, so a party
+// reporting between one and three allowances high was believed and every
+// party at the real head was filtered out, leaving it the only endpoint
+// offered. The head now rises no further than a second party is within an
+// allowance of, which keeps that party inside the filter.
+func TestBlockConsensus_OnePartyAheadDoesNotSetTheHead(t *testing.T) {
+	const allowance = 5
+	for _, tc := range []struct {
+		name          string
+		ahead, wanted uint64
+	}{
+		{"three allowances ahead", 1015, 1001},
+		{"just past one allowance", 1007, 1001},
+		{"within one allowance", 1005, 1005},
+	} {
+		bc := NewBlockConsensus(nil, allowance)
+		bc.AddObservation("a1-https://x.one.net", 1000)
+		bc.AddObservation("b1-https://x.two.net", 1001)
+		bc.AddObservation("c1-https://x.three.net", 1000)
+		bc.AddObservation("l1-https://x.ahead.io", tc.ahead)
+		// Two endpoints of the party ahead are still one party.
+		bc.AddObservation("l2-https://y.ahead.io", tc.ahead)
+
+		got := bc.PerceivedBlock()
+		if got != tc.wanted {
+			t.Errorf("%s: perceived = %d, want %d", tc.name, got, tc.wanted)
+		}
+		if floor := MinAllowedHeight(got, allowance); floor > 1000 {
+			t.Errorf("%s: the height filter's floor is %d, so the parties at 1000 are dropped", tc.name, floor)
+		}
+	}
+
+	// A second party beside it is corroboration: the head follows.
+	bc := NewBlockConsensus(nil, allowance)
+	bc.AddObservation("a1-https://x.one.net", 1000)
+	bc.AddObservation("l1-https://x.ahead.io", 1015)
+	bc.AddObservation("m1-https://x.also-ahead.io", 1012)
+	if got := bc.PerceivedBlock(); got != 1015 {
+		t.Errorf("two parties ahead: perceived = %d, want 1015", got)
+	}
+}

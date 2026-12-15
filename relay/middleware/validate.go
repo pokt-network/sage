@@ -43,9 +43,7 @@ func Validate(services []config.ServiceConfig) relay.Middleware {
 			}
 			types, known := allowed[ctx.ServiceID]
 			if !known {
-				return rejectRequest(ctx, nil, http.StatusBadRequest, domain.ErrValidation,
-					fmt.Sprintf("service %q is not configured", ctx.ServiceID), nil,
-					map[string]any{"available_services": available})
+				return rejectUnknownService(ctx, available)
 			}
 
 			if !types[ctx.RPCType] {
@@ -81,4 +79,23 @@ func Validate(services []config.ServiceConfig) relay.Middleware {
 			return next.HandleRelay(ctx)
 		})
 	}
+}
+
+// indexServices returns the configured service ids as a set and as the sorted
+// list an unknown-service rejection names.
+func indexServices(services []config.ServiceConfig) (known map[domain.ServiceID]bool, available []string) {
+	known = make(map[domain.ServiceID]bool, len(services))
+	for _, svc := range services {
+		known[domain.ServiceID(svc.ID)] = true
+		available = append(available, svc.ID)
+	}
+	sort.Strings(available)
+	return known, available
+}
+
+// rejectUnknownService answers a request for a service absent from config.
+func rejectUnknownService(ctx *relay.Context, available []string) error {
+	return rejectRequest(ctx, nil, http.StatusBadRequest, domain.ErrValidation,
+		fmt.Sprintf("service %q is not configured", ctx.ServiceID), nil,
+		map[string]any{"available_services": available})
 }

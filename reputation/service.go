@@ -505,6 +505,14 @@ func (s *serviceImpl) refreshBaselines() {
 		// set a pool baseline. Every key is charged its operator's rate; only
 		// these vote on what the pool's best rate is.
 		wellAttempted bool
+		// idle is a key with no signal for StateIdleTTL: one the session
+		// rotation has moved on from. It keeps its score and is still charged,
+		// but it does not vote on the baseline. The cache never expires keys,
+		// so a key that left with a good rate otherwise stayed the pool's best
+		// for the life of the process, and every key still serving was charged
+		// against a host nobody could be routed to. Start-up applies the same
+		// age to stored states (fresh).
+		idle bool
 	}
 	var keys []keyState
 	// Every key's additive score by its operator, floored ones included:
@@ -512,6 +520,7 @@ func (s *serviceImpl) refreshBaselines() {
 	// The same by party where a party is more than its operator: an owner
 	// whose domains are dedicated to it, over all of them.
 	seeds, partySeeds := map[opID][]float64{}, map[opID][]float64{}
+	idleCutoff := time.Now().Add(-s.cfg.StateIdleTTL)
 	for i := range s.shards {
 		sh := &s.shards[i]
 		sh.mu.RLock()
@@ -533,6 +542,7 @@ func (s *serviceImpl) refreshBaselines() {
 					op:            op,
 					rate:          st.Rate,
 					wellAttempted: st.Attempts >= baselineMinAttempts,
+					idle:          s.cfg.StateIdleTTL > 0 && st.UpdatedAt > 0 && !s.fresh(st, idleCutoff),
 				}
 				keys = append(keys, ks)
 			}
@@ -587,11 +597,11 @@ func (s *serviceImpl) refreshBaselines() {
 			// keys is the thing this measures around.
 			rate = r.Rate
 			v.byKey[ks.id] = r.Rate
-			if seen[ks.op] || r.Attempts < baselineMinAttempts {
-				continue // one vote per operator, and only a well-evidenced one
+			if ks.idle || seen[ks.op] || r.Attempts < baselineMinAttempts {
+				continue // one vote per operator, and only a well-evidenced one still serving
 			}
 			seen[ks.op] = true
-		} else if !ks.wellAttempted {
+		} else if !ks.wellAttempted || ks.idle {
 			continue
 		}
 		if a := pools[ks.pool]; a == nil {

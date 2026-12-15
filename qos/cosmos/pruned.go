@@ -48,29 +48,35 @@ const prunedTTL = time.Hour
 // is small in practice; the cap is for a session churn nobody planned for.
 const maxPrunedHosts = 4096
 
-// lowestHeightRe matches CometBFT's pruned-height wording, whichever field
-// carries it: the JSON-RPC -32603 `data` on the RPC face, the gRPC-gateway
-// error `message` on the REST face.
-var lowestHeightRe = regexp.MustCompile(`lowest height is (\d+)`)
+// lowestHeightRe matches CometBFT's pruned-height wording in full.
+var lowestHeightRe = regexp.MustCompile(`height (\d+) is not available, lowest height is (\d+)`)
 
 // prunedLowestHeight reads the lowest held height out of a pruned node's
 // answer. ok is false for any other body.
+//
+// Only the fields a node writes its error into are read: the JSON-RPC error's
+// `data` and `message` on the RPC face, the gRPC-gateway error's `message` on
+// the REST face. The wording used to be searched for anywhere in the body,
+// and a node echoes the client's request `id` into its answer, so a client
+// could put the sentence there and have an honest host marked pruned at a
+// height of its choosing for prunedTTL. A lowest height at or below the one
+// that was refused is not the node's sentence either.
 func prunedLowestHeight(response []byte) (lowest uint64, ok bool) {
-	if len(response) == 0 {
-		return 0, false
+	for _, field := range gjson.GetManyBytes(response, "error.data", "error.message", "message") {
+		if field.Type != gjson.String {
+			continue
+		}
+		m := lowestHeightRe.FindStringSubmatch(field.Str)
+		if m == nil {
+			continue
+		}
+		asked, errAsked := strconv.ParseUint(m[1], 10, 64)
+		held, errHeld := strconv.ParseUint(m[2], 10, 64)
+		if errAsked == nil && errHeld == nil && held > asked {
+			return held, true
+		}
 	}
-	if len(response) > 2048 {
-		response = response[:2048]
-	}
-	m := lowestHeightRe.FindSubmatch(response)
-	if m == nil {
-		return 0, false
-	}
-	v, err := strconv.ParseUint(string(m[1]), 10, 64)
-	if err != nil || v == 0 {
-		return 0, false
-	}
-	return v, true
+	return 0, false
 }
 
 // heightMethods are the CometBFT methods whose `height` parameter names a

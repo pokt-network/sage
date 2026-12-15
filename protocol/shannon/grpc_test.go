@@ -304,3 +304,24 @@ func TestIsNotHTTP2_IgnoresAmbiguousPrefaceErrors(t *testing.T) {
 		t.Error("a genuine HTTP/1.1 front door must still be detected")
 	}
 }
+
+// A gRPC-Web answer is read up to the response ceiling and no further. It
+// used to be read whole, whatever its size.
+func TestSendWeb_AnswerOverTheCeilingIsRefused(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", grpcWebContentType)
+		_, _ = w.Write(append(encodeGRPCFrame(0, make([]byte, 4096)),
+			encodeGRPCFrame(grpcTrailerFlag, []byte("grpc-status:0\r\n"))...))
+	}))
+	defer server.Close()
+
+	tr := newGRPCRelayTransport(GRPCModeWeb, server.Client(), nil)
+	tr.maxWebResponse = 1024
+	if _, err := tr.send(context.Background(), server.URL, []byte("req"), domain.RPCTypeGRPC); !errors.Is(err, domain.ErrResponseTooLarge) {
+		t.Fatalf("err = %v, want ErrResponseTooLarge", err)
+	}
+	tr.maxWebResponse = 8192
+	if _, err := tr.send(context.Background(), server.URL, []byte("req"), domain.RPCTypeGRPC); err != nil {
+		t.Fatalf("an answer under the ceiling: %v", err)
+	}
+}

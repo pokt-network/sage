@@ -123,19 +123,28 @@ func (l *LeaderElector) IsLeader() bool {
 func (l *LeaderElector) tryAcquire(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, renewInterval)
 	defer cancel()
-	if l.isLeader.Load() && !l.fallback.Load() {
-		// Already leader: renew the TTL.
+	if l.isLeader.Load() {
+		// Already leader: renew the TTL. Also when leading only itself after
+		// a Redis error: the lock this instance held before the outage may
+		// still be its own. Going straight to acquire then lost the SET NX to
+		// its own key, and no replica probed until that key expired.
 		ok, err := l.renew(ctx)
 		if err != nil {
 			l.fallBack(err)
 			return
 		}
-		if !ok {
+		if ok {
+			if l.fallback.Swap(false) {
+				l.logger.Warn("healthcheck leader: Redis answers again; this instance still holds the lock")
+			}
+			return
+		}
+		if !l.fallback.Load() {
 			// Another instance claimed the key.
 			l.isLeader.Store(false)
 			l.logger.Info("healthcheck leader: lost leadership")
+			return
 		}
-		return
 	}
 
 	// Not yet leader, or leading only itself while Redis was away: try to

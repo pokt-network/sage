@@ -185,6 +185,45 @@ func TestSendRelay_Success(t *testing.T) {
 	}
 }
 
+// The status in a supplier's signed payload is any uint32 the supplier likes.
+// It is the client's status line and a metric label, so one that no final
+// HTTP response can carry is answered as 502: 50 used to be graded a success
+// and then panic in WriteHeader, and each new value was a new metric series.
+func TestSendRelay_StatusNoResponseCanCarryIs502(t *testing.T) {
+	for _, tc := range []struct{ sent, want int }{
+		{50, 502}, {100, 502}, {199, 502}, {600, 502}, {1000, 502}, {70000, 502},
+		{200, 200}, {404, 404}, {599, 599},
+	} {
+		poktResp := &sdktypes.POKTHTTPResponse{StatusCode: uint32(tc.sent), BodyBz: []byte(`{}`), Header: map[string]*sdktypes.Header{}}
+		payload, err := proto.MarshalOptions{Deterministic: true}.Marshal(poktResp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		respBz, _ := (&servicetypes.RelayResponse{Payload: payload}).Marshal()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(respBz) }))
+		session := buildRelayTestSession("pokt1supplier", server.URL)
+		fnMock := &mockRelayFullNode{session: session, height: 200, validateResponse: &servicetypes.RelayResponse{Payload: payload}}
+		sm := newSessionManager(fnMock, map[domain.ServiceID]struct{}{"eth": {}}, newTestLogger())
+		p := &Protocol{
+			fullNode: fnMock, sessions: sm, signer: &mockSigner{}, bl: newBlacklist(),
+			ownedApps: map[domain.ServiceID][]string{"eth": {"pokt1app"}}, httpClient: server.Client(), logger: newTestLogger(),
+		}
+		var endpointAddr domain.EndpointAddr
+		for addr := range sm.getOrCreateEndpoints(session) {
+			endpointAddr = addr
+		}
+		resp, err := p.SendRelay(context.Background(), "eth", endpointAddr,
+			domain.NewPayload([]byte(`{"jsonrpc":"2.0","method":"eth_blockNumber","id":1}`), domain.RPCTypeJSONRPC, "eth_blockNumber"))
+		server.Close()
+		if err != nil || resp == nil {
+			t.Fatalf("status %d: SendRelay: %v", tc.sent, err)
+		}
+		if resp.HTTPStatusCode != tc.want {
+			t.Errorf("supplier status %d is passed on as %d, want %d", tc.sent, resp.HTTPStatusCode, tc.want)
+		}
+	}
+}
+
 // The relay miner replays the *embedded* request's URL and verb against its
 // backend. A REST or CometBFT request is addressed by path, so dropping either
 // turns every such relay into a POST against the backend's root.

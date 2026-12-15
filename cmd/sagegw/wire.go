@@ -882,6 +882,7 @@ func Build(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, 
 		return middleware.Parse(qosReg, middleware.ParseOptions{
 			RPCTypes:     rpcTypesFn,
 			MaxBodyBytes: func() int64 { return app.Config.Load().Router.MaxRequestBodyBytes },
+			Services:     cfg.Gateway.AllServices(),
 		})
 	})
 	mwReg.Register(relay.MWValidate, func() relay.Middleware {

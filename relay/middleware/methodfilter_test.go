@@ -87,8 +87,8 @@ func TestMethodFilter_KnobBlocksAndReleases(t *testing.T) {
 	}
 }
 
-// Every way a blocked method can arrive is refused: in a batch, behind a
-// duplicate key, under another declared RPC type, and on a service with no
+// Every way a blocked method can arrive is refused: in a batch, under a
+// capitalised key, under another declared RPC type, and on a service with no
 // plugin to extract a method at all.
 func TestMethodFilter_NoWayAround(t *testing.T) {
 	store, run, reached := methodFilterChain(t)
@@ -97,8 +97,6 @@ func TestMethodFilter_NoWayAround(t *testing.T) {
 	}
 	for name, tc := range map[string]struct{ service, rpcType, body string }{
 		"batch":                    {"eth", "", `[{"jsonrpc":"2.0","id":1,"method":"eth_chainId"},{"jsonrpc":"2.0","id":2,"method":"anvil_reset"}]`},
-		"duplicate key":            {"eth", "", `{"jsonrpc":"2.0","id":1,"method":"eth_chainId","method":"anvil_reset"}`},
-		"capitalised key":          {"eth", "", `{"jsonrpc":"2.0","id":1,"method":"eth_chainId","Method":"anvil_reset"}`},
 		"capitalised key, alone":   {"generic", "", `{"jsonrpc":"2.0","id":1,"METHOD":"anvil_reset"}`},
 		"escaped":                  {"eth", "", `{"jsonrpc":"2.0","id":1,"method":"anvil_reset"}`},
 		"case":                     {"eth", "", `{"jsonrpc":"2.0","id":1,"method":"Hardhat_Reset"}`},
@@ -125,6 +123,35 @@ func TestMethodFilter_NoWayAround(t *testing.T) {
 	}
 	if *reached != 0 {
 		t.Errorf("%d blocked requests reached the next handler, want 0", *reached)
+	}
+}
+
+// A blocked method hidden behind a second "method" key never reaches the
+// filter: Parse refuses a member given twice, whatever type is declared.
+func TestMethodFilter_SecondMethodKeyIsRefusedByParse(t *testing.T) {
+	store, run, reached := methodFilterChain(t)
+	if err := store.Set(tuning.KnobBlockedMethods, "", "anvil_reset"); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct{ service, rpcType, body string }{
+		"duplicate key":      {"eth", "", `{"jsonrpc":"2.0","id":1,"method":"eth_chainId","method":"anvil_reset"}`},
+		"capitalised key":    {"eth", "", `{"jsonrpc":"2.0","id":1,"method":"eth_chainId","Method":"anvil_reset"}`},
+		"declared rest":      {"raw", "rest", `{"jsonrpc":"2.0","id":1,"method":"eth_chainId","Method":"anvil_reset"}`},
+		"declared websocket": {"eth", "websocket", `{"jsonrpc":"2.0","id":1,"method":"eth_chainId","method":"anvil_reset"}`},
+		"declared comet_bft": {"generic", "comet_bft", `{"jsonrpc":"2.0","id":1,"method":"eth_chainId","METHOD":"anvil_reset"}`},
+		"passthrough, batch": {"generic", "", `[{"id":1,"method":"eth_chainId","method":"anvil_reset"}]`},
+	} {
+		ctx, err := run(tc.service, tc.rpcType, tc.body)
+		if err == nil {
+			t.Errorf("%s: relayed", name)
+			continue
+		}
+		if r := rejectionOf(t, ctx); r.status != http.StatusBadRequest || !strings.Contains(string(r.rawBody), "appears more than once") {
+			t.Errorf("%s: status %d (%s), want Parse's 400", name, r.status, r.rawBody)
+		}
+	}
+	if *reached != 0 {
+		t.Errorf("%d requests reached the next handler, want 0", *reached)
 	}
 }
 

@@ -244,23 +244,39 @@ func (a *AdminAPI) handleListFlags(w http.ResponseWriter, req *http.Request) {
 // A per-service override still wins over the global value — clear it with
 // DELETE semantics via the flag store, not by setting the global.
 func (a *AdminAPI) handleSetFlag(w http.ResponseWriter, req *http.Request) {
-	flag := req.PathValue("flag")
-
-	var body struct {
-		Enabled bool `json:"enabled"`
-	}
-	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+	flag, enabled, ok := flagWrite(w, req)
+	if !ok {
 		return
 	}
 
-	if err := a.flags.Set(req.Context(), flag, body.Enabled); err != nil {
+	if err := a.flags.Set(req.Context(), flag, enabled); err != nil {
 		a.logger.Error("admin: set flag", "flag", flag, "error", err)
 		writeJSONError(w, http.StatusInternalServerError, "failed to set flag")
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{"flag": flag, "enabled": body.Enabled})
+	writeJSON(w, http.StatusOK, map[string]any{"flag": flag, "enabled": enabled})
+}
+
+// flagWrite reads what a flag PUT names and asks for, and answers the request
+// itself when it does neither: 404 for a flag that does not exist, 400 for a
+// body without `enabled`. Both used to be a 200. A body of `{}` or a
+// misspelled key decoded to false, so a typo turned the flag off for every
+// instance; a misspelled flag name stored a value nothing reads.
+func flagWrite(w http.ResponseWriter, req *http.Request) (flag string, enabled, ok bool) {
+	flag = req.PathValue("flag")
+	if !featureflag.IsKnownFlag(flag) {
+		writeJSONError(w, http.StatusNotFound, fmt.Sprintf("unknown flag %q", flag))
+		return "", false, false
+	}
+	var body struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.Enabled == nil {
+		writeJSONError(w, http.StatusBadRequest, `request body must be {"enabled": true} or {"enabled": false}`)
+		return "", false, false
+	}
+	return flag, *body.Enabled, true
 }
 
 // handleDeleteFlag removes the global value PUT /admin/flags/{flag} set, so
@@ -290,18 +306,13 @@ func (a *AdminAPI) handleDeleteFlag(w http.ResponseWriter, req *http.Request) {
 // over the global setting for that service. Use it to roll a behaviour out to
 // one chain before turning it on everywhere.
 func (a *AdminAPI) handleSetFlagForService(w http.ResponseWriter, req *http.Request) {
-	flag := req.PathValue("flag")
-	serviceID := domain.ServiceID(req.PathValue("serviceID"))
-
-	var body struct {
-		Enabled bool `json:"enabled"`
-	}
-	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+	flag, enabled, ok := flagWrite(w, req)
+	if !ok {
 		return
 	}
+	serviceID := domain.ServiceID(req.PathValue("serviceID"))
 
-	if err := a.flags.SetForService(req.Context(), flag, serviceID, body.Enabled); err != nil {
+	if err := a.flags.SetForService(req.Context(), flag, serviceID, enabled); err != nil {
 		a.logger.Error("admin: set flag for service", "flag", flag, "service", serviceID, "error", err)
 		writeJSONError(w, http.StatusInternalServerError, "failed to set flag for service")
 		return
@@ -310,7 +321,7 @@ func (a *AdminAPI) handleSetFlagForService(w http.ResponseWriter, req *http.Requ
 	writeJSON(w, http.StatusOK, map[string]any{
 		"flag":       flag,
 		"service_id": string(serviceID),
-		"enabled":    body.Enabled,
+		"enabled":    enabled,
 	})
 }
 

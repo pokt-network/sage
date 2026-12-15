@@ -3,12 +3,18 @@ package middleware
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
+	"golang.org/x/sync/semaphore"
+
+	"github.com/pokt-network/sage/config"
 	"github.com/pokt-network/sage/domain"
 	"github.com/pokt-network/sage/qos"
 	"github.com/pokt-network/sage/relay"
@@ -56,7 +62,18 @@ type ParseOptions struct {
 	// MaxBodyBytes reports the request body cap, read per request so a config
 	// apply moves it. Nil, or a result <= 0, takes DefaultMaxBodyBytes.
 	MaxBodyBytes func() int64
+	// Services are the configured services, the ones Validate accepts. A
+	// request naming any other gets unknownServiceBodyCap instead of
+	// MaxBodyBytes: Validate refuses it only after the body is read, so the
+	// full cap was memory anyone could have held by naming a service that
+	// does not exist. Empty means nothing is known and every service gets
+	// the full cap, as Validate checks nothing then.
+	Services []config.ServiceConfig
 }
+
+// unknownServiceBodyCap is what is read of a request to an unconfigured
+// service: enough for Validate to answer it in its own framing with its id.
+const unknownServiceBodyCap = 64 << 10
 
 // rpcTypeHeader is the request header a client uses to say which surface it
 // is addressing, ahead of any detection. PATH reads the same header.
@@ -68,6 +85,7 @@ const rpcTypeHeader = "RPC-Type"
 // ctx.Payloads.
 func Parse(registry *qos.Registry, opts ParseOptions) relay.Middleware {
 	rpcTypes := opts.RPCTypes
+	known, available := indexServices(opts.Services)
 	return func(next relay.Handler) relay.Handler {
 		return relay.HandlerFunc(func(ctx *relay.Context) error {
 			// Extract service ID.
@@ -90,11 +108,25 @@ func Parse(registry *qos.Registry, opts ParseOptions) relay.Middleware {
 					maxBody = n
 				}
 			}
-			body, err := readBody(ctx.HTTPRequest, maxBody)
+			unknown := len(known) > 0 && !known[ctx.ServiceID]
+			if unknown {
+				maxBody = min(maxBody, unknownServiceBodyCap)
+			}
+			body, release, err := readBody(ctx.Ctx, ctx.HTTPRequest, maxBody)
+			defer release()
 			if err != nil {
-				if errors.Is(err, errBodyTooLarge) {
+				switch {
+				case errors.Is(err, errBodyTooLarge) && unknown:
+					return rejectUnknownService(ctx, available)
+				case errors.Is(err, errBodyTooLarge):
 					return rejectRequest(ctx, nil, http.StatusRequestEntityTooLarge, domain.ErrValidation,
 						fmt.Sprintf("request body exceeds %d bytes", maxBody), err, nil)
+				case errors.Is(err, errLargeBodiesBusy):
+					if ctx.Writer != nil {
+						ctx.Writer.SetHeader("Retry-After", "1")
+					}
+					return rejectRequest(ctx, nil, http.StatusServiceUnavailable, domain.ErrRateLimit,
+						"too many large request bodies in flight, retry shortly", err, nil)
 				}
 				return rejectRequest(ctx, nil, http.StatusBadRequest, domain.ErrValidation,
 					"failed to read request body", err, nil)
@@ -130,6 +162,18 @@ func Parse(registry *qos.Registry, opts ParseOptions) relay.Middleware {
 			} else {
 				ctx.RPCType = ctx.RPCTypeDetected
 				ctx.RPCTypeSource = relay.RPCTypeSourceDetected
+			}
+
+			// A JSON-RPC member given twice is two requests in one body: SAGE
+			// would read one, the node another (qos.AmbiguousEnvelope). Refused
+			// for every service, plugin or not, and whatever type was declared:
+			// the plugins read "method" from the body without asking the type,
+			// so an RPC-Type header must not be a way past this.
+			if ctx.RPCType != domain.RPCTypeGRPC {
+				if member := qos.AmbiguousEnvelope(body); member != "" {
+					return rejectRequest(ctx, body, http.StatusBadRequest, domain.ErrValidation,
+						fmt.Sprintf("invalid request: JSON-RPC member %q appears more than once", member), nil, nil)
+				}
 			}
 
 			// Parse request via plugin if available.
@@ -351,30 +395,77 @@ func readDeclaredLength(contentLength int64, r io.Reader, maxBodyBytes int64) ([
 	return data, nil
 }
 
+// The per-request cap bounds one body, not how many are held at once: at the
+// 75 MiB default about fourteen uploads fill a 1 GiB pod. So a body past
+// largeBodyThreshold reserves its size out of largeBodyBudget before the rest
+// of it is read, and keeps the reservation until the request is answered. A
+// body under the threshold, which is every ordinary relay, reserves nothing.
+//
+// A request that finds the budget spent waits up to largeBodyWait for it, then
+// is answered 503: waiting holds only the threshold it has already read.
+const (
+	largeBodyThreshold = 1 << 20
+	// shortcut: a fixed 128 MiB, sized for a 1 GiB pod (bodies are copied into
+	// the signed relay, so count each about three times). Make it config when
+	// a deployment runs with different memory.
+	largeBodyBudget = 128 << 20
+	largeBodyWait   = 10 * time.Second
+)
+
+var largeBodies = semaphore.NewWeighted(largeBodyBudget)
+
+// errLargeBodiesBusy is the cause when largeBodyBudget stayed spent for
+// largeBodyWait.
+var errLargeBodiesBusy = errors.New("large request bodies in flight exceed the budget")
+
 // readBody reads the full request body (bounded by maxBodyBytes) and replaces
-// the Body so it can be read again by downstream handlers.
-func readBody(req *http.Request, maxBodyBytes int64) ([]byte, error) {
+// the Body so it can be read again by downstream handlers. release returns
+// what the body reserved of largeBodyBudget; it is never nil, and is called
+// once the request no longer holds the body.
+func readBody(ctx context.Context, req *http.Request, maxBodyBytes int64) (data []byte, release func(), err error) {
+	release = func() {}
 	if req.Body == nil || req.Body == http.NoBody {
-		return nil, nil
+		return nil, release, nil
 	}
 	// One byte past the limit, so a body that is exactly at the cap is told
 	// apart from one that exceeds it.
 	limited := io.LimitReader(req.Body, maxBodyBytes+1)
 
-	data, err := readDeclaredLength(req.ContentLength, limited, maxBodyBytes)
+	data, err = readDeclaredLength(req.ContentLength, limited, maxBodyBytes)
 	if err != nil {
-		return nil, err
+		return nil, release, err
 	}
 	if data == nil {
 		var buf bytes.Buffer
-		if _, err := buf.ReadFrom(limited); err != nil {
-			return nil, err
+		if _, err := buf.ReadFrom(io.LimitReader(limited, largeBodyThreshold)); err != nil {
+			return nil, release, err
+		}
+		if buf.Len() == largeBodyThreshold {
+			// What may still come: the declared length when there is one (net/http
+			// stops a server request there), the cap for a chunked body.
+			weight := maxBodyBytes
+			if req.ContentLength > 0 {
+				weight = min(weight, req.ContentLength)
+			}
+			weight = min(weight, largeBodyBudget)
+			waitCtx, cancel := context.WithTimeout(ctx, largeBodyWait)
+			err := largeBodies.Acquire(waitCtx, weight)
+			cancel()
+			if err != nil {
+				return nil, release, fmt.Errorf("%w: %w", errLargeBodiesBusy, err)
+			}
+			release = sync.OnceFunc(func() { largeBodies.Release(weight) })
+			if _, err := buf.ReadFrom(limited); err != nil {
+				release()
+				return nil, release, err
+			}
 		}
 		data = buf.Bytes()
 	}
 	if int64(len(data)) > maxBodyBytes {
-		return nil, fmt.Errorf("%w: exceeds %d bytes", errBodyTooLarge, maxBodyBytes)
+		release()
+		return nil, release, fmt.Errorf("%w: exceeds %d bytes", errBodyTooLarge, maxBodyBytes)
 	}
 	req.Body = io.NopCloser(bytes.NewReader(data))
-	return data, nil
+	return data, release, nil
 }

@@ -34,8 +34,9 @@ var wsFeedDenials = map[qos.SubscribeFeed]wsFeedDenial{
 
 // clientAnswer returns serviceID's answer to a client frame the bridge keeps
 // from the supplier (websockets.WithClientAnswer): a JSON-RPC error for a
-// method the service blocks (BlockedMethods) and for a subscribe to a feed
-// whose flag is on for the service, nil for any other frame. It is installed
+// request that names a JSON-RPC member twice, for a method the service blocks
+// (BlockedMethods) and for a subscribe to a feed whose flag is on for the
+// service, nil for any other frame. It is installed
 // on every connection and reads both on every frame, so a block set after the
 // client connected is in force on its next frame.
 //
@@ -47,6 +48,12 @@ func (r *WSRelayer) clientAnswer(serviceID domain.ServiceID) func([]byte) []byte
 	// denial answers one request, "" when it is not refused; notSent is what
 	// the other members of its batch are told.
 	denial := func(blocked string, frame []byte) (answer, notSent string) {
+		// First: a member given twice is read one way here and another by the
+		// node (qos.AmbiguousEnvelope), so nothing below can judge the frame.
+		if member := qos.AmbiguousEnvelope(frame); member != "" {
+			return jsonRPCError(qos.JSONRPCRequestID(frame), -32600, jsonString("JSON-RPC member \""+member+"\" appears more than once")),
+				`"batch not sent: one of its requests is not a valid JSON-RPC request"`
+		}
 		if rule := methodfilter.Blocked(blocked, frame); rule != "" {
 			if r.deps.Metrics != nil {
 				r.deps.Metrics.MethodBlocked(serviceID, rule)
@@ -69,9 +76,6 @@ func (r *WSRelayer) clientAnswer(serviceID domain.ServiceID) func([]byte) []byte
 	}
 	return func(data []byte) []byte {
 		blocked := r.blockedMethods(serviceID)
-		if classifier == nil && blocked == "" {
-			return nil
-		}
 		frame := gjson.ParseBytes(data)
 		if !frame.IsArray() {
 			if answer, _ := denial(blocked, data); answer != "" {

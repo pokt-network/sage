@@ -126,8 +126,38 @@ func (a *App) ApplyConfig(ctx context.Context, data []byte) (reload.Result, erro
 	return res, nil
 }
 
-// ClearConfigOverride forgets the uploaded config and re-applies the file.
+// bootConfig loads what this process was started from: the -config file, or
+// the inline YAML in GATEWAY_CONFIG. It is what an uploaded config gives way
+// to. The inline form cannot change while the process runs, so Reload has
+// nothing to re-read there, but it is still the config to go back to.
+func (a *App) bootConfig() (*config.Config, error) {
+	if a.ConfigPath != "" {
+		return config.LoadFromFile(a.ConfigPath)
+	}
+	cfg, err := config.LoadFromEnv()
+	if err != nil {
+		return nil, reload.ErrNoConfigFile
+	}
+	return cfg, nil
+}
+
+// ClearConfigOverride forgets the uploaded config and re-applies the one the
+// process was started from.
+//
+// That config is loaded and validated before the upload is deleted. In the
+// other order a gateway whose file no longer loaded answered an error having
+// already deleted the upload: the config it kept running was then stored
+// nowhere, and the next restart came up on something else. A gateway started
+// from GATEWAY_CONFIG had the same outcome every time, since only a file was
+// ever re-applied.
 func (a *App) ClearConfigOverride(ctx context.Context) (reload.Result, error) {
+	next, err := a.bootConfig()
+	if err != nil {
+		return reload.NewResult(), err
+	}
+	if err := validateConfig(next); err != nil {
+		return reload.NewResult(), err
+	}
 	if a.Overrides != nil {
 		if err := a.Overrides.Delete(ctx, configOverrideKey); err != nil {
 			return reload.NewResult(), fmt.Errorf("config override not removed: %w", err)
@@ -136,13 +166,6 @@ func (a *App) ClearConfigOverride(ctx context.Context) (reload.Result, error) {
 	a.overrideMu.Lock()
 	a.overrideRaw = ""
 	a.overrideMu.Unlock()
-	if a.ConfigPath == "" {
-		return reload.NewResult(), reload.ErrNoConfigFile
-	}
-	next, err := config.LoadFromFile(a.ConfigPath)
-	if err != nil {
-		return reload.NewResult(), err
-	}
 	return a.apply(ctx, next)
 }
 
@@ -179,10 +202,7 @@ func (a *App) WatchConfigOverride(ctx context.Context) {
 			a.overrideMu.Lock()
 			a.overrideRaw = ""
 			a.overrideMu.Unlock()
-			if a.ConfigPath == "" {
-				return
-			}
-			next, err := config.LoadFromFile(a.ConfigPath)
+			next, err := a.bootConfig()
 			if err != nil {
 				a.Logger.Warn("config override cleared elsewhere but the file does not load", "error", err)
 				return
@@ -523,7 +543,19 @@ func (d *configDiff) diffGateway(old, next config.GatewayConfig) {
 				"MinThreshold", "MaxOperatorShare", "MaxOperatorShareTwoOperators", "OperatorDisplacementCeiling",
 				"ChronicHalfLifeAttempts", "ChronicOnsetRate", "ChronicFullRate", "TieredSelection", "SignalImpacts")
 		case "HealthChecks":
-			d.healthChecks = d.healthChecks || differs
+			// Leaf granularity: the check list and the dedup switch are what
+			// a reload hands the running executor. The interval, the worker
+			// count, the probe timeout, enabled and the peer stream are read
+			// once at wire time, and the whole block used to be reported as
+			// applied: probes turned off in the file kept running, and the
+			// response said they had stopped.
+			d.diffLeavesExcept(keyHealthChecks, old.HealthChecks, next.HealthChecks,
+				func(string) { d.healthChecks = true }, "Local", "DisableBackendURLDedup")
+			// `enabled: false` is kept apart from an absent key in a field
+			// the leaf walk cannot read.
+			if old.HealthChecks.Disabled() != next.HealthChecks.Disabled() {
+				d.restart(keyHealthChecks + ".enabled")
+			}
 		case "BlockedDomains":
 			d.blockedDomains = d.blockedDomains || differs
 		case "MethodBlocks":
@@ -622,7 +654,9 @@ func (d *configDiff) diffLeavesExcept(prefix string, old, next any, apply func(k
 	typ := oldValue.Type()
 
 	for i := range typ.NumField() {
-		if reflect.DeepEqual(oldValue.Field(i).Interface(), nextValue.Field(i).Interface()) {
+		// An unexported field is the loader's own note, not a key; a caller
+		// whose struct has one compares it itself.
+		if !typ.Field(i).IsExported() || reflect.DeepEqual(oldValue.Field(i).Interface(), nextValue.Field(i).Interface()) {
 			continue
 		}
 		key := prefix + "." + yamlKey(typ.Field(i))

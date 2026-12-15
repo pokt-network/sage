@@ -1,6 +1,9 @@
 package domain
 
-import "testing"
+import (
+	"net/url"
+	"testing"
+)
 
 func TestEndpointAddr_Supplier(t *testing.T) {
 	tests := []struct {
@@ -52,6 +55,34 @@ func TestEndpointAddr_Domain(t *testing.T) {
 	for _, tt := range tests {
 		if got := tt.addr.Domain(); got != tt.expected {
 			t.Errorf("EndpointAddr(%q).Domain() = %q, want %q", tt.addr, got, tt.expected)
+		}
+	}
+}
+
+// The host SAGE files an endpoint under is the host a relay to it connects
+// to. Checked against net/url, which is what the HTTP client dials by: the
+// hand parser used to read the user part of a URL as its host.
+func TestEndpointAddr_DomainIsTheHostDialled(t *testing.T) {
+	for _, raw := range []string{
+		"https://example.com",
+		"https://node.test:8080/path",
+		"https://honest.example:443@other.example/",
+		"https://honest.example@other.example:8443/x",
+		"https://user:pass@other.example",
+		"https://honest.example?@other.example/",
+		"https://honest.example#@other.example/",
+		"https://other.example/@honest.example:443",
+		"http://[2001:db8::1]:8545/rpc",
+		"http://[2001:db8::1]",
+		"http://203.0.113.7:8545",
+		"wss://ws.example.net:443/sub?x=1:2",
+	} {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		if got := EndpointAddr("pokt1abc-" + raw).Domain(); got != u.Hostname() {
+			t.Errorf("Domain(%s) = %q, the relay is sent to %q", raw, got, u.Hostname())
 		}
 	}
 }

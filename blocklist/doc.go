@@ -21,5 +21,7 @@
 // replica re-reads it on a short interval and re-applies when it changed, the
 // way drains propagate. A write that reaches the local protocol but not Redis
 // is reported as [ErrPropagation]: the ban is real on the replica that took
-// the request and the caller is told the fleet does not have it.
+// the request and the caller is told the fleet does not have it. That replica
+// keeps the write and sends it again on every poll until Redis takes it; it
+// is lost only if the process ends first.
 package blocklist

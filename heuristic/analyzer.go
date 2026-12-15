@@ -37,7 +37,7 @@ func analyze(response []byte, httpStatusCode int, rpcType domain.RPCType, docume
 	// (HA relay-miner), and a 429 would otherwise be classified as a penalizable
 	// rate limit. The supplier correctly enforced its per-session allocation —
 	// do not penalize or circuit-break it.
-	if IsOverServiced(response) {
+	if overServicedPayload(response) {
 		return overServicedResult()
 	}
 
@@ -87,6 +87,24 @@ func analyze(response []byte, httpStatusCode int, rpcType domain.RPCType, docume
 // and an empty 301 is a stake behind a load balancer, not an answer.
 func RESTBodyAnswer(body []byte, httpStatusCode int) (AnalysisResult, bool) {
 	if httpStatusCode < 200 || httpStatusCode >= 300 || (!IsEmpty(body) && !IsPlainText(body)) {
+		return AnalysisResult{}, false
+	}
+	return successResult(), true
+}
+
+// NotificationAnswer reports whether an empty 2xx is the answer the request
+// asked for, and returns the verdict passing it. A JSON-RPC request with no
+// `id` member is a notification, which a node answers with nothing (JSON-RPC
+// 2.0 §4.1). Graded by the structural rules that answer is empty_response:
+// the heaviest penalty, a circuit-breaker vote and a retry on the next host,
+// so one client sending notifications could drive down every host of a
+// service. `"id": null` is not a notification and is not passed.
+func NotificationAnswer(request, body []byte, httpStatusCode int) (AnalysisResult, bool) {
+	if httpStatusCode < 200 || httpStatusCode >= 300 || !IsEmpty(body) {
+		return AnalysisResult{}, false
+	}
+	req := gjson.ParseBytes(request)
+	if !req.IsObject() || !req.Get("method").Exists() || req.Get("id").Exists() {
 		return AnalysisResult{}, false
 	}
 	return successResult(), true

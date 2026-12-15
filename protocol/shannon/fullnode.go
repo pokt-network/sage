@@ -119,7 +119,8 @@ func (fn *FullNode) GetSharedParams(ctx context.Context) (*sharedtypes.Params, e
 // caller passes in — the endpoint we selected and sent to — not against any
 // address the response claims for itself. So a successful return means these
 // bytes came from that supplier, and a response signed by anyone else fails
-// here.
+// here. "These bytes" includes the payload only because of checkPayloadHash:
+// the signature itself covers the payload's hash, not the payload.
 //
 // Keys come from an in-process cache (pubkeycache.go), which is what keeps this
 // off the full node on the hot path. A failure that the key could explain is
@@ -129,10 +130,18 @@ func (fn *FullNode) GetSharedParams(ctx context.Context) (*sharedtypes.Params, e
 // into two account queries. On a failed retry the original error is returned —
 // it is the one that describes the response.
 func (fn *FullNode) ValidateRelayResponse(supplierAddr string, responseBz []byte) (*servicetypes.RelayResponse, error) {
-	ctx := context.Background()
+	// A key not in the cache is fetched from the full node, on the request
+	// that needs it. Bounded like a session fetch: with no deadline a hung
+	// full node held the relay past every timeout above it, and a WebSocket
+	// bridge for as long as it stayed hung.
+	ctx, cancel := context.WithTimeout(context.Background(), sessionFetchTimeout)
+	defer cancel()
 
 	resp, err := sdk.ValidateRelayResponse(ctx, sdk.SupplierAddress(supplierAddr), responseBz, fn.pubKeys)
-	if err == nil || !isPubKeyRelatedError(err) {
+	if err == nil {
+		return resp, checkPayloadHash(resp)
+	}
+	if !isPubKeyRelatedError(err) {
 		return resp, err
 	}
 	if !fn.pubKeys.allowRefetch(supplierAddr) {
@@ -149,7 +158,7 @@ func (fn *FullNode) ValidateRelayResponse(supplierAddr string, responseBz []byte
 		"supplier_addr", supplierAddr,
 		"original_error", err,
 	)
-	return retryResp, nil
+	return retryResp, checkPayloadHash(retryResp)
 }
 
 // connectGRPC establishes a gRPC connection based on the provided config.

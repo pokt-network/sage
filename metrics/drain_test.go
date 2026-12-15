@@ -40,3 +40,19 @@ func TestDrainCollector_NilListerIsSafe(t *testing.T) {
 		t.Errorf("nil lister must produce no series, got:\n%s", out)
 	}
 }
+
+// A row yielded twice (a drain held by this instance and by the peer it
+// follows) is one series. As two, client_golang answered the scrape with a 500
+// and no metric at all, for as long as both drains lasted.
+func TestDrainCollector_ARowYieldedTwiceIsOneSeries(t *testing.T) {
+	lister := &stubDrains{drains: map[string][][2]string{
+		"eth": {{"bad.example.com", "json_rpc"}, {"bad.example.com", "json_rpc"}, {"other.example.com", "json_rpc"}},
+	}}
+	out := scrape(t, NewDrainCollector([]domain.ServiceID{"eth"}, lister.rows))
+	if n := strings.Count(out, `sage_drained_operators{domain="bad.example.com"`); n != 1 {
+		t.Errorf("the doubled drain is reported %d times, want 1; scrape:\n%s", n, out)
+	}
+	if !strings.Contains(out, `domain="other.example.com"`) {
+		t.Errorf("the other drain is missing; scrape:\n%s", out)
+	}
+}

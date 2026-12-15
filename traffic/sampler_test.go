@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -390,4 +391,23 @@ func TestPreviousWindow_StopsReportingAStaleWindow(t *testing.T) {
 	if _, ok := s.Summary(svc, true); !ok {
 		t.Fatal("Summary must still serve the stale window for the admin route")
 	}
+}
+
+// A method name is a client's string: the table keeps its first methodBytes,
+// not the megabyte it can be. Two long names that differ only past the cut
+// share one row and stay two fingerprints.
+func TestObserve_LongMethodNameIsCut(t *testing.T) {
+	s := New(WithRate(1))
+	long := strings.Repeat("m", 1<<20)
+	s.Observe(svc, []domain.Payload{jsonRPCPayload(t, long+"a", []any{}, 1)})
+	s.Observe(svc, []domain.Payload{jsonRPCPayload(t, long+"b", []any{}, 1)})
+
+	summary, ok := s.Summary(svc, false)
+	require.True(t, ok)
+	require.Len(t, summary.PerMethod, 1)
+	for name, stats := range summary.PerMethod {
+		assert.Len(t, name, methodBytes)
+		assert.Equal(t, 2, stats.Sampled)
+	}
+	assert.Equal(t, 2, summary.Distinct)
 }

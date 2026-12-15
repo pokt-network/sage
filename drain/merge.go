@@ -1,6 +1,7 @@
 package drain
 
 import (
+	"cmp"
 	"context"
 	"slices"
 
@@ -23,12 +24,15 @@ func (m merged) Drained(serviceID domain.ServiceID, operator string, rpcType dom
 	return m.Store.Drained(serviceID, operator, rpcType) || m.peer.Drained(serviceID, operator, rpcType)
 }
 
-// Active lists both stores' live drains, sorted by Operator then RPCType.
+// Active lists both stores' live drains, sorted by Operator then RPCType. An
+// operator drained in both is listed once, with the later end: it is one
+// drain to everything that reads this, and the drain gauge's labels are the
+// key, so two rows for it failed the whole /metrics scrape.
 func (m merged) Active(ctx context.Context, serviceID domain.ServiceID) []Entry {
 	out := append(m.Store.Active(ctx, serviceID), m.peer.Active(ctx, serviceID)...)
 	if len(out) == 0 {
 		return nil
 	}
-	slices.SortFunc(out, cmpEntry)
-	return out
+	slices.SortFunc(out, func(a, b Entry) int { return cmp.Or(cmpEntry(a, b), b.Until.Compare(a.Until)) })
+	return slices.CompactFunc(out, func(a, b Entry) bool { return a.Key == b.Key })
 }

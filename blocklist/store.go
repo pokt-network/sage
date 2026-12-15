@@ -58,6 +58,60 @@ type Manager struct {
 	mu      sync.Mutex
 	base    []config.BlockedDomain
 	entries map[string]Entry
+	// unsent is the writes this replica applied and the backend did not
+	// take, by domain. Each poll sends them again and lays them back over
+	// what it loaded. Without it the poll replaced the entries with the
+	// backend's copy, so a ban set while Redis was away was gone from the one
+	// replica that had it a few seconds later, and a release came back.
+	unsent map[string]unsentWrite
+	seq    uint64
+}
+
+// unsentWrite is one write still owed to the backend.
+type unsentWrite struct {
+	entry   Entry
+	release bool
+	// seq tells a resend that finished apart from a newer write to the same
+	// domain made while it was in flight.
+	seq uint64
+}
+
+// settle records how the backend write for domain ended: owed again when it
+// failed, nothing owed when it landed.
+func (m *Manager) settle(domain string, w unsentWrite, err error) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err != nil {
+		m.seq++
+		w.seq = m.seq
+		m.unsent[domain] = w
+		return fmt.Errorf("%w: %v", ErrPropagation, err)
+	}
+	delete(m.unsent, domain)
+	return nil
+}
+
+// resend tries each owed write once more and forgets the ones that landed.
+func (m *Manager) resend(ctx context.Context) {
+	m.mu.Lock()
+	owed := maps.Clone(m.unsent)
+	m.mu.Unlock()
+	for domain, w := range owed {
+		var err error
+		if w.release {
+			err = m.backend.Delete(ctx, domain)
+		} else {
+			err = m.backend.Save(ctx, w.entry)
+		}
+		if err != nil {
+			continue
+		}
+		m.mu.Lock()
+		if m.unsent[domain].seq == w.seq {
+			delete(m.unsent, domain)
+		}
+		m.mu.Unlock()
+	}
 }
 
 // Option configures a Manager.
@@ -76,6 +130,7 @@ func New(apply Applier, backend Backend, base []config.BlockedDomain, opts ...Op
 		backend: backend,
 		base:    append([]config.BlockedDomain(nil), base...),
 		entries: make(map[string]Entry),
+		unsent:  make(map[string]unsentWrite),
 	}
 	for _, o := range opts {
 		o(m)
@@ -153,10 +208,7 @@ func (m *Manager) Set(ctx context.Context, e Entry) error {
 	}
 	m.mu.Unlock()
 
-	if err := m.backend.Save(ctx, e); err != nil {
-		return fmt.Errorf("%w: %v", ErrPropagation, err)
-	}
-	return nil
+	return m.settle(e.Domain, unsentWrite{entry: e}, m.backend.Save(ctx, e))
 }
 
 // Release removes an admin entry. A domain only the config lists is
@@ -178,10 +230,7 @@ func (m *Manager) Release(ctx context.Context, domain string) error {
 	}
 	m.mu.Unlock()
 
-	if err := m.backend.Delete(ctx, domain); err != nil {
-		return fmt.Errorf("%w: %v", ErrPropagation, err)
-	}
-	return nil
+	return m.settle(domain, unsentWrite{release: true}, m.backend.Delete(ctx, domain))
 }
 
 // Entries returns the admin-set entries, sorted by domain.
@@ -210,8 +259,11 @@ func (m *Manager) Len() int {
 }
 
 // reload replaces the admin entries with the backend's and re-applies when
-// they differ. A backend read failure keeps what is here.
+// they differ. A backend read failure keeps what is here. A write the backend
+// has not taken yet is sent again first, and stands over what was loaded
+// until it lands.
 func (m *Manager) reload(ctx context.Context) error {
+	m.resend(ctx)
 	loaded, err := m.backend.Load(ctx)
 	if err != nil {
 		return err
@@ -226,6 +278,13 @@ func (m *Manager) reload(ctx context.Context) error {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	for domain, w := range m.unsent {
+		if w.release {
+			delete(next, domain)
+		} else {
+			next[domain] = w.entry
+		}
+	}
 	if sameEntries(m.entries, next) {
 		return nil
 	}

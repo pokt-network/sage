@@ -1,6 +1,7 @@
 package shannon
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/binary"
@@ -69,6 +70,11 @@ type grpcRelayTransport struct {
 	mode       string
 	httpClient *http.Client
 	logger     *slog.Logger
+	// maxWebResponse caps a gRPC-Web answer; zero means
+	// DefaultMaxResponseBodyBytes. The HTTP relay path has had a ceiling
+	// since a gigabyte answer OOM-killed a pod (readResponse); this path
+	// read whatever the supplier sent.
+	maxWebResponse int64
 
 	// conns caches one *grpc.ClientConn per supplier host. A ClientConn is a
 	// long-lived multiplexed connection; building one per relay would pay a TLS
@@ -261,9 +267,13 @@ func (t *grpcRelayTransport) sendWeb(ctx context.Context, supplierURL string, re
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	body, err := io.ReadAll(resp.Body)
+	limit := cmp.Or(t.maxWebResponse, DefaultMaxResponseBodyBytes)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return nil, fmt.Errorf("grpc-web relay: read response: %w", err)
+	}
+	if int64(len(body)) > limit {
+		return nil, fmt.Errorf("grpc-web relay: %w: over %d bytes", domain.ErrResponseTooLarge, limit)
 	}
 
 	if resp.StatusCode != http.StatusOK {

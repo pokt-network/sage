@@ -114,6 +114,14 @@ func Heuristic(flags featureflag.FlagStore, registry *qos.Registry, o HeuristicO
 				)
 			}
 
+			// A notification (a JSON-RPC request with no id) is answered with
+			// nothing; that empty 2xx is the answer, not empty_response.
+			if !result.IsSuccess() && len(ctx.Payloads) == 1 {
+				if pass, ok := heuristic.NotificationAnswer(ctx.Payloads[0].Bytes(), ctx.Response.Body, ctx.Response.HTTPStatusCode); ok {
+					result = pass
+				}
+			}
+
 			// rest_bodies_as_answers, per service: an empty or plain-text 2xx
 			// REST answer passes as the route's answer instead of the
 			// structural rules' empty_response or plain_text_response
@@ -226,7 +234,7 @@ func upstreamAnswer(err error) (*domain.Response, bool) {
 	if !errors.As(err, &up) || len(up.Body) == 0 || len(up.Body) >= domain.UpstreamBodyMax || !json.Valid(up.Body) {
 		return nil, false
 	}
-	return &domain.Response{Body: up.Body, HTTPStatusCode: up.Status}, true
+	return &domain.Response{Body: up.Body, HTTPStatusCode: domain.UpstreamStatus(up.Status)}, true
 }
 
 // HeuristicOptions tunes the Heuristic middleware. Every field has a working

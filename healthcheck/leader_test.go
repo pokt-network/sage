@@ -2,6 +2,7 @@ package healthcheck
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net"
 	"testing"
@@ -81,5 +82,86 @@ func TestLeaderElector_RedisDown_LeadsItself(t *testing.T) {
 	}
 	if err := le.Stop(); err != nil {
 		t.Errorf("Stop tried to release a lock it never held: %v", err)
+	}
+}
+
+// fakeLock answers the two commands the elector sends, SET NX and the renew
+// script, from one in-memory holder, without a network.
+type fakeLock struct {
+	holder string
+	down   bool
+}
+
+func (f *fakeLock) DialHook(next redis.DialHook) redis.DialHook { return next }
+func (f *fakeLock) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+func (f *fakeLock) ProcessHook(redis.ProcessHook) redis.ProcessHook {
+	return func(_ context.Context, cmd redis.Cmder) error {
+		if f.down {
+			err := errors.New("redis down")
+			cmd.SetErr(err)
+			return err
+		}
+		switch c := cmd.(type) {
+		case *redis.BoolCmd: // SET key id EX ttl NX: refused on any held key, the caller's own included
+			c.SetVal(f.holder == "")
+			if f.holder == "" {
+				f.holder = c.Args()[2].(string)
+			}
+		case *redis.Cmd: // EVALSHA sha 1 key id ttl
+			c.SetVal(int64(0))
+			if f.holder == c.Args()[4].(string) {
+				c.SetVal(int64(1))
+			}
+		}
+		return nil
+	}
+}
+
+// The leader rides out a Redis blip shorter than its lock: when Redis answers
+// again the lock is still its own, and it goes on leading. It used to try to
+// take the lock afresh, lose to its own key, and stand down. Every other
+// replica saw the key held too, so nobody probed until the key expired.
+func TestLeaderElector_KeepsItsOwnLockAcrossARedisBlip(t *testing.T) {
+	lock := &fakeLock{}
+	client := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1})
+	defer client.Close()
+	client.AddHook(lock)
+	le := NewLeaderElector(client, slog.Default(), "")
+	ctx := context.Background()
+
+	le.tryAcquire(ctx)
+	if !le.IsLeader() || lock.holder != le.ID() {
+		t.Fatalf("leader %v, lock held by %q; want this instance elected", le.IsLeader(), lock.holder)
+	}
+	lock.down = true
+	le.tryAcquire(ctx)
+	if !le.IsLeader() || !le.fallback.Load() {
+		t.Fatal("Redis down: want this instance leading itself")
+	}
+
+	lock.down = false
+	le.tryAcquire(ctx)
+	if !le.IsLeader() {
+		t.Fatal("Redis back with this instance's lock still held: it stood down, and nobody leads")
+	}
+	if le.fallback.Load() {
+		t.Error("still in fallback after a renew that worked")
+	}
+
+	// The other outcomes of the same moment: the lock went to a peer, or to
+	// nobody.
+	lock.down = true
+	le.tryAcquire(ctx)
+	lock.down, lock.holder = false, "a-peer"
+	le.tryAcquire(ctx)
+	if le.IsLeader() || le.fallback.Load() {
+		t.Fatalf("a peer holds the lock: leader %v fallback %v, want neither", le.IsLeader(), le.fallback.Load())
+	}
+	lock.holder = ""
+	le.tryAcquire(ctx)
+	if !le.IsLeader() || lock.holder != le.ID() {
+		t.Fatal("the lock is free: want it taken")
 	}
 }

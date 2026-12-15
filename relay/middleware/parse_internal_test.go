@@ -2,11 +2,17 @@ package middleware
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
+
+	"github.com/pokt-network/sage/config"
+	"github.com/pokt-network/sage/qos"
+	"github.com/pokt-network/sage/relay"
 )
 
 // bodyReader is an io.ReadCloser whose length need not match the
@@ -45,7 +51,7 @@ func TestReadBody_ContentLengthCases(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			req := newRequestWithBody(t, tc.body, tc.declared)
 
-			got, err := readBody(req, testBodyCap)
+			got, _, err := readBody(context.Background(), req, testBodyCap)
 			if err != nil {
 				t.Fatalf("readBody: %v", err)
 			}
@@ -75,7 +81,7 @@ func TestReadBody_RejectsOversizedBody(t *testing.T) {
 	// understated (so the read path discovers the overrun itself).
 	for _, declared := range []int64{int64(len(oversized)), 1} {
 		req := newRequestWithBody(t, oversized, declared)
-		if _, err := readBody(req, testBodyCap); !errors.Is(err, errBodyTooLarge) {
+		if _, _, err := readBody(context.Background(), req, testBodyCap); !errors.Is(err, errBodyTooLarge) {
 			t.Errorf("declared=%d: err = %v, want errBodyTooLarge", declared, err)
 		}
 	}
@@ -85,7 +91,7 @@ func TestReadBody_AtExactlyTheCap(t *testing.T) {
 	atCap := bytes.Repeat([]byte("x"), testBodyCap)
 
 	req := newRequestWithBody(t, atCap, int64(len(atCap)))
-	got, err := readBody(req, testBodyCap)
+	got, _, err := readBody(context.Background(), req, testBodyCap)
 	if err != nil {
 		t.Fatalf("a body exactly at the cap must be accepted: %v", err)
 	}
@@ -104,7 +110,7 @@ func TestReadBody_LargeClaimIsNotPresized(t *testing.T) {
 	}
 
 	body := bytes.Repeat([]byte("x"), maxPresizedBody+6<<10)
-	got, err := readBody(newRequestWithBody(t, body, int64(len(body))), DefaultMaxBodyBytes)
+	got, _, err := readBody(context.Background(), newRequestWithBody(t, body, int64(len(body))), DefaultMaxBodyBytes)
 	if err != nil || !bytes.Equal(got, body) {
 		t.Fatalf("readBody = (%d bytes, %v), want the %d-byte body", len(got), err, len(body))
 	}
@@ -118,8 +124,122 @@ func BenchmarkReadBody(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		req := httptest.NewRequest(http.MethodPost, "/v1", bodyReader{bytes.NewReader(body)})
 		req.ContentLength = int64(len(body))
-		if _, err := readBody(req, DefaultMaxBodyBytes); err != nil {
+		if _, _, err := readBody(context.Background(), req, DefaultMaxBodyBytes); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+// countingBody counts what is read of a body it never runs out of until size.
+type countingBody struct {
+	size, read int64
+}
+
+func (b *countingBody) Read(p []byte) (int, error) {
+	if b.read >= b.size {
+		return 0, io.EOF
+	}
+	n := int64(len(p))
+	if n > b.size-b.read {
+		n = b.size - b.read
+	}
+	for i := range p[:n] {
+		p[i] = ' '
+	}
+	b.read += n
+	return int(n), nil
+}
+
+func (*countingBody) Close() error { return nil }
+
+func parseOnce(t *testing.T, ctx context.Context, service string, body io.ReadCloser, length int64) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/v1", body)
+	req.ContentLength = length
+	req.Header.Set(serviceIDHeader, service)
+	rec := httptest.NewRecorder()
+	h := Parse(qos.NewRegistry(), ParseOptions{Services: []config.ServiceConfig{{ID: "eth"}}})(relay.Noop)
+	_ = h.HandleRelay(relay.NewContext(ctx, req, nil, relay.NewHTTPResponseWriter(rec)))
+	return rec
+}
+
+// A request for a service that is not configured is refused by Validate, after
+// Parse has read its body. Parse used to read it up to the full cap (75 MiB)
+// first, for anyone who named a service that does not exist. It now reads no
+// more than unknownServiceBodyCap of it, and answers what Validate would.
+func TestParse_UnknownServiceBodyIsNotReadToTheCap(t *testing.T) {
+	for name, length := range map[string]int64{"declared": 8 << 20, "chunked": -1} {
+		body := &countingBody{size: 8 << 20}
+		rec := parseOnce(t, context.Background(), "nope", body, length)
+		if rec.Code != http.StatusBadRequest || !bytes.Contains(rec.Body.Bytes(), []byte(`service \"nope\" is not configured`)) ||
+			!bytes.Contains(rec.Body.Bytes(), []byte(`"available_services":["eth"]`)) {
+			t.Errorf("%s: answered %d %s, want 400 naming the service and what exists", name, rec.Code, rec.Body)
+		}
+		if body.read > unknownServiceBodyCap+bytes.MinRead {
+			t.Errorf("%s: read %d bytes of an unknown service's body, want at most %d", name, body.read, unknownServiceBodyCap)
+		}
+	}
+	// A configured service still gets the whole body.
+	body := &countingBody{size: 8 << 20}
+	if rec := parseOnce(t, context.Background(), "eth", body, 8<<20); rec.Code == http.StatusBadRequest || body.read != 8<<20 {
+		t.Errorf("a configured service: status %d after %d bytes, want the body read in full", rec.Code, body.read)
+	}
+}
+
+// Bodies over largeBodyThreshold share largeBodyBudget: each holds its size
+// until its request is answered, and one that finds the budget spent is
+// answered 503 instead of being read into memory beside the others.
+func TestReadBody_LargeBodiesShareABudget(t *testing.T) {
+	const size = 3 << 20
+	free := func() bool {
+		if !largeBodies.TryAcquire(largeBodyBudget) {
+			return false
+		}
+		largeBodies.Release(largeBodyBudget)
+		return true
+	}
+
+	// An ordinary body reserves nothing.
+	if _, _, err := readBody(context.Background(), newRequestWithBody(t, make([]byte, 200<<10), 200<<10), DefaultMaxBodyBytes); err != nil || !free() {
+		t.Fatalf("a 200 KiB body: err=%v, budget free=%v; want it read and nothing reserved", err, free())
+	}
+
+	// A large one holds its size until released.
+	data, release, err := readBody(context.Background(), &http.Request{Body: &countingBody{size: size}, ContentLength: size}, DefaultMaxBodyBytes)
+	if err != nil || len(data) != size {
+		t.Fatalf("a %d byte body: read %d, err=%v", size, len(data), err)
+	}
+	if !largeBodies.TryAcquire(largeBodyBudget - size) {
+		t.Fatal("the rest of the budget is not free while one body is held")
+	}
+	if largeBodies.TryAcquire(1) {
+		t.Fatal("the held body reserved less than its size")
+	}
+	largeBodies.Release(largeBodyBudget - size)
+	release()
+	release() // a second call gives nothing back twice
+	if !free() {
+		t.Fatal("the budget is not whole after release")
+	}
+
+	// Budget spent: the next large body is refused once its wait ends, having
+	// read no more than the threshold.
+	if !largeBodies.TryAcquire(largeBodyBudget) {
+		t.Fatal("budget not free")
+	}
+	defer largeBodies.Release(largeBodyBudget)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	body := &countingBody{size: size}
+	rec := parseOnce(t, ctx, "eth", body, size)
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {
+		t.Errorf("with the budget spent: %d %s (Retry-After %q), want 503 with Retry-After", rec.Code, rec.Body, rec.Header().Get("Retry-After"))
+	}
+	if body.read > largeBodyThreshold+bytes.MinRead {
+		t.Errorf("read %d bytes while refused, want at most the threshold %d", body.read, largeBodyThreshold)
+	}
+	// A small body is not held up by it.
+	if rec := parseOnce(t, ctx, "eth", io.NopCloser(bytes.NewReader([]byte(`{"jsonrpc":"2.0","id":1,"method":"eth_chainId"}`))), 47); rec.Code == http.StatusServiceUnavailable {
+		t.Errorf("a small body was refused while the budget was spent")
 	}
 }

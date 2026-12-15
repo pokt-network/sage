@@ -45,6 +45,25 @@ func TestAnalyze_OverServiced_NoPenalty(t *testing.T) {
 	})
 }
 
+// The wording in a field the client chose (a node echoes the request id), or
+// anywhere but where a miner writes it, is not an over-servicing refusal: the
+// answer is graded as what it is.
+func TestAnalyze_OverServicedWordingInAnAnswerIsNotARefusal(t *testing.T) {
+	for name, body := range map[string]string{
+		"echoed id":       `{"jsonrpc":"2.0","id":"offchain rate limit hit by relayer proxy","result":"0x1"}`,
+		"inside a result": `{"jsonrpc":"2.0","id":1,"result":{"input":"session relay limit reached"}}`,
+		"error object":    `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"claimable portion fully consumed"}}`,
+		"batch":           `[{"jsonrpc":"2.0","id":"claimable portion fully consumed","result":"0x1"}]`,
+	} {
+		if got := Analyze([]byte(body), 200, domain.RPCTypeJSONRPC); got.Reason == ReasonOverServiced {
+			t.Errorf("%s: graded over_serviced, want the answer graded on its own", name)
+		}
+	}
+	if got := Analyze([]byte(`{"jsonrpc":"2.0","id":"offchain rate limit hit by relayer proxy","result":"0x1"}`), 200, domain.RPCTypeJSONRPC); got.ShouldRetry {
+		t.Errorf("a correct answer with the wording in its id is retried: %+v", got)
+	}
+}
+
 func assertOverServiced(t *testing.T, got AnalysisResult) {
 	t.Helper()
 	if got.Reason != "over_serviced" {

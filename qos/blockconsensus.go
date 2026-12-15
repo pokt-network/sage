@@ -260,15 +260,58 @@ func (bc *BlockConsensus) computePerceived(now time.Time) uint64 {
 	// unbounded.
 	outlierCap := saturatingAdd(anchor, tolerance)
 
-	// Perceived = max of non-outlier heights.
+	// Perceived = the highest non-outlier height that a second party is within
+	// one sync allowance of.
+	//
+	// It was the highest non-outlier height, whoever reported it. The cap is
+	// three allowances above the anchor and the height filter drops anything
+	// one allowance behind perceived, so a single party reporting two
+	// allowances high was believed, and every party at the real head fell out
+	// of tier 1 and tier 2: it was the only endpoint offered. Now a party
+	// ahead of everyone raises the head no further than the next party plus
+	// one allowance, which is exactly as far as the filter still keeps that
+	// next party. A pool of one party has nobody to ask and keeps its maximum.
+	limit := outlierCap
+	if second, ok := secondPartyMax(bc.observations, outlierCap); ok {
+		limit = min(limit, saturatingAdd(second, bc.syncAllowance.Load()))
+	}
 	var perceived uint64
 	for _, obs := range bc.observations {
-		if h := obs.Height; h <= outlierCap && h > perceived {
+		if h := obs.Height; h <= limit && h > perceived {
 			perceived = h
 		}
 	}
 
 	return bc.applyExternalFloor(perceived, now)
+}
+
+// secondPartyMax returns the second-highest of the parties' highest heights at
+// or under ceiling, and false when fewer than two parties have one. A party is
+// what partyAnchor counts as one vote.
+func secondPartyMax(observations []blockObs, ceiling uint64) (uint64, bool) {
+	top := make(map[string]uint64)
+	for _, obs := range observations {
+		if obs.Height > ceiling {
+			continue
+		}
+		key := obs.Endpoint.Party()
+		if key == "" {
+			key = string(obs.Endpoint)
+		}
+		top[key] = max(top[key], obs.Height)
+	}
+	if len(top) < 2 {
+		return 0, false
+	}
+	var first, second uint64
+	for _, h := range top {
+		if h > first {
+			first, second = h, first
+		} else if h > second {
+			second = h
+		}
+	}
+	return second, true
 }
 
 // partyAnchor is the height the outlier cap is measured from. Each party casts

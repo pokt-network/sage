@@ -99,3 +99,42 @@ func TestService_ChronicPenaltyIsRelativeToThePool(t *testing.T) {
 	back, _ := svc.GetScore(ctx, "sei", worse, domain.RPCTypeJSONRPC)
 	assert.InDelta(t, absolute, back, 0.01, "flag off: back to the absolute penalty")
 }
+
+// A key the session rotation moved on from keeps its score, and the cache
+// never expires it. It must not go on being the pool's best rate: the keys
+// still serving were charged against a host no request could be sent to, for
+// as long as the process lived. Past the idle TTL it has no vote; back in a
+// session, it votes again.
+func TestService_ADepartedKeyDoesNotSetThePoolBaseline(t *testing.T) {
+	svc := newTestService(t, ServiceConfig{})
+	ctx := context.Background()
+	gone := domain.EndpointAddr("pokt1c-https://gone.example")
+	best := domain.EndpointAddr("pokt1a-https://a.example")
+	worse := domain.EndpointAddr("pokt1b-https://b.example")
+	set := func(ep domain.EndpointAddr, rate float64, at time.Time) {
+		key := svc.keyOf(ep, domain.RPCTypeJSONRPC)
+		sh := svc.shard(key)
+		sh.mu.Lock()
+		if sh.cache["sei"] == nil {
+			sh.cache["sei"] = map[string]State{}
+		}
+		sh.cache["sei"][key] = State{Score: 100, Rate: rate, Attempts: 5000, TrafficAttempts: 5000, UpdatedAt: at.Unix()}
+		sh.mu.Unlock()
+	}
+	set(gone, 0.001, time.Now().Add(-9*time.Hour))
+	set(best, 0.013, time.Now())
+	set(worse, 0.015, time.Now())
+	rc := svc.scoring.Load().rate
+	svc.SetRelativeChronic(func(domain.ServiceID) bool { return true })
+
+	svc.refreshBaselines()
+	top, _ := svc.GetScore(ctx, "sei", best, domain.RPCTypeJSONRPC)
+	assert.Equal(t, 100.0, top, "the best key still serving pays nothing")
+	second, _ := svc.GetScore(ctx, "sei", worse, domain.RPCTypeJSONRPC)
+	assert.InDelta(t, 100+rc.Penalty(0.015)-rc.Penalty(0.013), second, 0.01, "and the next is measured from it, not from the key that left")
+
+	set(gone, 0.001, time.Now())
+	svc.refreshBaselines()
+	top, _ = svc.GetScore(ctx, "sei", best, domain.RPCTypeJSONRPC)
+	assert.InDelta(t, 100+rc.Penalty(0.013)-rc.Penalty(0.001), top, 0.01, "a key with a recent signal votes")
+}

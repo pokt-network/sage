@@ -272,6 +272,46 @@ func TestAdminSetFlag(t *testing.T) {
 	}
 }
 
+// A flag write that names no flag, or does not say on or off, changes nothing
+// and says so. Both were a 200: `{}` and a misspelled key decoded to false,
+// which turned the flag off on every instance, and a misspelled flag name
+// stored a value nothing reads.
+func TestAdminSetFlag_RefusesWhatItCannotMean(t *testing.T) {
+	api, srv := newAdminServer(t)
+	store := api.flags.(*mockFlagStore)
+	for _, tc := range []struct {
+		name, path, body string
+		want             int
+	}{
+		{"empty object", "/admin/flags/hedge", `{}`, http.StatusBadRequest},
+		{"misspelled key", "/admin/flags/hedge", `{"enable": true}`, http.StatusBadRequest},
+		{"null", "/admin/flags/hedge", `{"enabled": null}`, http.StatusBadRequest},
+		{"not a bool", "/admin/flags/hedge", `{"enabled": "yes"}`, http.StatusBadRequest},
+		{"per service, empty object", "/admin/flags/hedge/eth", `{}`, http.StatusBadRequest},
+		{"unknown flag", "/admin/flags/hedg", `{"enabled": false}`, http.StatusNotFound},
+		{"unknown flag, per service", "/admin/flags/hedg/eth", `{"enabled": false}`, http.StatusNotFound},
+	} {
+		req, err := http.NewRequest(http.MethodPut, srv.URL+tc.path, strings.NewReader(tc.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != tc.want {
+			t.Errorf("%s: status = %d, want %d", tc.name, resp.StatusCode, tc.want)
+		}
+	}
+	if st := store.flags["hedge"]; !st.Enabled || len(st.ServiceOverrides) != 0 {
+		t.Errorf("hedge is now %+v, want it left on with no override", st)
+	}
+	if _, stored := store.flags["hedg"]; stored {
+		t.Error("a flag that does not exist was stored")
+	}
+}
+
 func TestAdminDeleteFlagForService(t *testing.T) {
 	api, srv := newAdminServer(t)
 	ctx := context.Background()

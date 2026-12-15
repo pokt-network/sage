@@ -389,7 +389,11 @@ Two more corrections followed the same day, both from mainnet sei:
   lowest rate among the pool's keys with at least 1,000 attempts and a live
   additive term, recomputed every 30 s, for pools with two such keys. A tail
   every operator shares costs none of them; a key worse than the best pays
-  the difference, on the same curve.
+  the difference, on the same curve. Since 2026-12-15 a key with no signal
+  for the idle TTL (an hour) has no vote on the baseline: the in-memory cache
+  never expires a key, so one that left its session with a good rate stayed
+  the pool's best for the life of the process, and a pod that had seen it
+  scored the same suppliers lower than a pod that had not.
 - **The rate is measured per operator, on counters that outlive the session**
   (flag `operator_chronic`, default off, added 2026-09-16). A key is one
   backend URL, and a URL does not live long enough to be measured: Shannon

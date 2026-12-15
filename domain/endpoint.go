@@ -41,17 +41,30 @@ func (e EndpointAddr) Domain() string {
 	return hostOfURL(url)
 }
 
-// hostOfURL reduces a URL to its host: no scheme, no path, no port.
+// hostOfURL reduces a URL to its host, the one a client dialling the URL
+// connects to (net/url's Hostname): no scheme, no user part, no port, no
+// path, query or fragment, and an IPv6 literal without its brackets.
+//
+// By hand rather than url.Parse because Domain is read per candidate per
+// relay. It used to cut at the first "/" and the last ":" only, so
+// "https://honest.example:443@other.example/" read as honest.example while
+// the relay went to other.example: a staked URL could file its failures, its
+// blocklist entry and its drain under a host it does not use.
 func hostOfURL(url string) string {
-	// Strip scheme
 	if idx := strings.Index(url, "://"); idx >= 0 {
 		url = url[idx+3:]
 	}
-	// Strip path
-	if idx := strings.IndexByte(url, '/'); idx >= 0 {
+	if idx := strings.IndexAny(url, "/?#"); idx >= 0 {
 		url = url[:idx]
 	}
-	// Strip port
+	if idx := strings.LastIndexByte(url, '@'); idx >= 0 {
+		url = url[idx+1:]
+	}
+	if strings.HasPrefix(url, "[") {
+		if end := strings.IndexByte(url, ']'); end >= 0 {
+			return url[1:end]
+		}
+	}
 	if idx := strings.LastIndexByte(url, ':'); idx >= 0 {
 		url = url[:idx]
 	}

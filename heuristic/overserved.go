@@ -1,6 +1,11 @@
 package heuristic
 
-import "slices"
+import (
+	"bytes"
+	"slices"
+
+	"github.com/tidwall/gjson"
+)
 
 // overServedPatterns are wire signals that a supplier's relay-miner correctly
 // rejected a relay because the application's per-(supplier, session) stake
@@ -32,6 +37,22 @@ func IsOverServiced(body []byte) bool {
 		searchArea = searchArea[:2048]
 	}
 	return slices.ContainsFunc(overServedPatterns, func(p string) bool { return containsFold(searchArea, p) })
+}
+
+// overServicedPayload is IsOverServiced for a signed backend answer, where the
+// wording alone is not enough: a node echoes the client's request id, so a
+// client could put the phrase there and have a correct answer retried and
+// left unscored. It counts only where a miner writes it: a body that is not
+// JSON at all, or the top-level string `error` of an object.
+func overServicedPayload(body []byte) bool {
+	if !IsOverServiced(body) {
+		return false
+	}
+	if trimmed := bytes.TrimLeft(body, " \t\r\n"); trimmed[0] != '{' && trimmed[0] != '[' {
+		return true
+	}
+	reason := gjson.GetBytes(body, "error")
+	return reason.Type == gjson.String && IsOverServiced([]byte(reason.Str))
 }
 
 // ReasonOverServiced is the Reason for a protocol-correct over-servicing

@@ -43,6 +43,41 @@ func TestHeuristic_SuccessResponse_NoError(t *testing.T) {
 	}
 }
 
+// A JSON-RPC request with no id is a notification and a node answers it with
+// nothing. That empty 200 is the answer: it used to be empty_response, the
+// heaviest penalty and a retry, for a host that did what the protocol says.
+// The same empty body to a request that has an id is still the fault it was.
+func TestHeuristic_EmptyAnswerToANotificationIsNotAFault(t *testing.T) {
+	for _, tc := range []struct {
+		name, request string
+		status        int
+		fault         bool
+	}{
+		{"notification", `{"jsonrpc":"2.0","method":"eth_blockNumber","params":[]}`, 200, false},
+		{"notification, 204", `{"jsonrpc":"2.0","method":"eth_blockNumber"}`, 204, false},
+		{"request with an id", `{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber"}`, 200, true},
+		{"request with a null id", `{"jsonrpc":"2.0","id":null,"method":"eth_blockNumber"}`, 200, true},
+		{"notification, 502", `{"jsonrpc":"2.0","method":"eth_blockNumber"}`, 502, true},
+		{"not a request", `[]`, 200, true},
+	} {
+		ctx := newCtx(newPOSTRequest("/v1", tc.request))
+		ctx.ServiceID = "eth"
+		ctx.RPCType = domain.RPCTypeJSONRPC
+		ctx.Payloads = []domain.Payload{domain.NewPayload([]byte(tc.request), domain.RPCTypeJSONRPC, "eth_blockNumber")}
+		ctx.Response = &domain.Response{HTTPStatusCode: tc.status}
+
+		mw := middleware.Heuristic(newMockFlags(map[string]bool{"heuristic": true}), nil, middleware.HeuristicOptions{})
+		_ = mw(relay.Noop).HandleRelay(ctx)
+		r := ctx.HeuristicResult
+		if r == nil {
+			t.Fatalf("%s: no verdict", tc.name)
+		}
+		if got := r.ShouldRetry || r.ShouldPenalize || r.ShouldCircuitBreak; got != tc.fault {
+			t.Errorf("%s: verdict %+v, want fault=%v", tc.name, *r, tc.fault)
+		}
+	}
+}
+
 // A supplier 408 is scored while penalize_408 is on, and only retried when
 // an operator turns it off: the flag is the live undo.
 func TestHeuristic_Penalize408FlagIsTheUndo(t *testing.T) {

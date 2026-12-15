@@ -134,6 +134,47 @@ func TestManager_BackendFailureIsPropagationErrorAndBanStands(t *testing.T) {
 	assert.Len(t, m.Entries(), 1)
 }
 
+func (b *failingBackend) Delete(ctx context.Context, domain string) error {
+	if b.fail {
+		return errors.New("redis down")
+	}
+	return b.MemoryBackend.Delete(ctx, domain)
+}
+
+// A ban set while the backend is away is not undone by the next poll, and
+// reaches the backend once it is back. The poll used to replace the entries
+// with the backend's copy: the one replica that had the ban dropped it a few
+// seconds after telling the operator it stood. A release is the same case the
+// other way round.
+func TestManager_AWriteTheBackendMissedSurvivesThePoll(t *testing.T) {
+	ap := &fakeApplier{}
+	be := &failingBackend{MemoryBackend: MemoryBackend{entries: map[string]Entry{}}}
+	ctx := context.Background()
+	require.NoError(t, be.Save(ctx, Entry{Domain: "kept.example"}))
+	m := New(ap, be, nil)
+	require.NoError(t, m.reload(ctx))
+
+	be.fail = true
+	require.ErrorIs(t, m.Set(ctx, Entry{Domain: "x.example", Reason: "abuse"}), ErrPropagation)
+	require.ErrorIs(t, m.Release(ctx, "kept.example"), ErrPropagation)
+	require.NoError(t, m.reload(ctx), "a poll while the backend still refuses writes")
+	assert.Equal(t, []string{"x.example"}, domains(ap.last()), "the ban stands and the release holds")
+
+	be.fail = false
+	require.NoError(t, m.reload(ctx))
+	stored, err := be.Load(ctx)
+	require.NoError(t, err)
+	require.Len(t, stored, 1, "the backend has caught up")
+	assert.Equal(t, "x.example", stored[0].Domain)
+	assert.Equal(t, "abuse", stored[0].Reason)
+	assert.Empty(t, m.unsent)
+
+	// Caught up, the backend is the authority again: a peer's release lands.
+	require.NoError(t, be.Delete(ctx, "x.example"))
+	require.NoError(t, m.reload(ctx))
+	assert.Empty(t, domains(ap.last()))
+}
+
 func TestManager_StartLoadsBackendAndPollsPeersWrites(t *testing.T) {
 	ap := &fakeApplier{}
 	be := NewMemoryBackend()

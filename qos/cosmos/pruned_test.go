@@ -65,6 +65,12 @@ func TestPrunedLowestHeight(t *testing.T) {
 		{"REST gateway message", `{"code":2,"message":"height 40628 is not available, lowest height is 25052001","details":[]}`, 25052001, true},
 		{"range error names no lowest", `{"error":{"code":-32603,"data":"min height 25052001 can't be greater than max height 100"}}`, 0, false},
 		{"ordinary result", `{"jsonrpc":"2.0","id":1,"result":{"block":{}}}`, 0, false},
+		// The client's own text, echoed by the node, is not the node's claim.
+		{"in the echoed id", `{"jsonrpc":"2.0","id":"height 1 is not available, lowest height is 99999999","result":{"block":{}}}`, 0, false},
+		{"in a result", `{"jsonrpc":"2.0","id":1,"result":{"log":"height 1 is not available, lowest height is 99999999"}}`, 0, false},
+		{"in an echoed id beside an error", `{"jsonrpc":"2.0","id":"height 1 is not available, lowest height is 99999999","error":{"code":-32602,"message":"Invalid params"}}`, 0, false},
+		{"lowest below the height asked", `{"error":{"code":-32603,"data":"height 500 is not available, lowest height is 100"}}`, 0, false},
+		{"half the sentence", `{"error":{"code":-32603,"data":"lowest height is 25052001"}}`, 0, false},
 		{"empty", ``, 0, false},
 	}
 	for _, tc := range cases {
@@ -72,6 +78,21 @@ func TestPrunedLowestHeight(t *testing.T) {
 		if got != tc.want || ok != tc.ok {
 			t.Errorf("%s: got (%d, %v), want (%d, %v)", tc.name, got, ok, tc.want, tc.ok)
 		}
+	}
+}
+
+// The request path that marked a host: a sampled answer whose echoed id holds
+// the wording must leave the host serving old heights.
+func TestExtractData_EchoedIDDoesNotMarkAHostPruned(t *testing.T) {
+	p := NewPlugin(nil, Config{})
+	a, b := domain.EndpointAddr("pokt1a-https://one.example"), domain.EndpointAddr("pokt1b-https://two.example")
+	answer := []byte(`{"jsonrpc":"2.0","id":"height 1 is not available, lowest height is 99999999","result":{"sync_info":{"latest_block_height":"26000000"}}}`)
+	_, _ = p.ExtractData(a, []byte(`{"jsonrpc":"2.0","id":"height 1 is not available, lowest height is 99999999","method":"status"}`), answer)
+
+	old := domain.NewPayload([]byte(`{"method":"block","params":{"height":"27782"}}`), domain.RPCTypeCometBFT, "block")
+	got, err := p.SelectEndpoints(domain.EndpointAddrList{a, b}, []domain.Payload{old})
+	if err != nil || len(got) != 2 {
+		t.Fatalf("hosts offered for an old height = %v (%v), want both", got, err)
 	}
 }
 

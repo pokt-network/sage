@@ -518,7 +518,7 @@ func (p *Protocol) sendRelay(
 
 	return &domain.Response{
 		Body:           poktHTTPResp.BodyBz,
-		HTTPStatusCode: int(poktHTTPResp.StatusCode),
+		HTTPStatusCode: domain.UpstreamStatus(int(poktHTTPResp.StatusCode)),
 		Latency:        latency,
 		EndpointAddr:   endpointAddr,
 		Headers:        grpcResponseHeaders(payload.RPCType(), poktHTTPResp),

@@ -238,6 +238,30 @@ func TestWSDenyMessage(t *testing.T) {
 // never sent to a supplier, alone, behind a duplicate key or in a batch; the
 // list is read per frame, so a block set after the client connected holds on
 // its next frame and lifting it lets the same frame through.
+// A frame that names a member twice is one request to SAGE and another to the
+// node, so it is answered here and sent nowhere, with nothing blocked and no
+// feed denied: the registry would otherwise miss the subscribe a Go node reads.
+func TestWSOpen_AmbiguousFrameNeverReachesASupplier(t *testing.T) {
+	f := newTwoSuppliers(t, nil)
+	client := f.dial()
+	for frame, answer := range map[string]string{
+		`{"jsonrpc":"2.0","id":5,"method":"eth_chainId","Method":"eth_subscribe","params":["newHeads"]}`: `{"jsonrpc":"2.0","id":5,"error":{"code":-32600,"message":"JSON-RPC member \"method\" appears more than once"}}`,
+		`[{"jsonrpc":"2.0","id":6,"method":"eth_chainId"},{"jsonrpc":"2.0","id":7,"method":"a","params":[],"params":[1]}]`: `[{"jsonrpc":"2.0","id":6,"error":{"code":-32600,"message":"batch not sent: one of its requests is not a valid JSON-RPC request"}},` +
+			`{"jsonrpc":"2.0","id":7,"error":{"code":-32600,"message":"JSON-RPC member \"params\" appears more than once"}}]`,
+	} {
+		if err := client.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
+			t.Fatal(err)
+		}
+		_ = client.SetReadDeadline(time.Now().Add(3 * time.Second))
+		if _, got, err := client.ReadMessage(); err != nil || string(got) != answer {
+			t.Errorf("%s answered %s (%v), want %s", frame, got, err, answer)
+		}
+	}
+	if n := f.spy.clientFrames(); n != 0 {
+		t.Fatalf("%d frames sent to a supplier, want 0", n)
+	}
+}
+
 func TestWSOpen_BlockedMethodsNeverReachASupplier(t *testing.T) {
 	const (
 		reset    = `{"jsonrpc":"2.0","id":11,"method":"anvil_reset","params":[]}`
@@ -246,7 +270,9 @@ func TestWSOpen_BlockedMethodsNeverReachASupplier(t *testing.T) {
 		resetErr = `{"jsonrpc":"2.0","id":11,"error":{"code":-32600,"message":"method not available on this endpoint (blocked: anvil_reset)"}}`
 		capKey   = `{"jsonrpc":"2.0","id":13,"Method":"anvil_reset"}`
 		capErr   = `{"jsonrpc":"2.0","id":13,"error":{"code":-32600,"message":"method not available on this endpoint (blocked: anvil_reset)"}}`
-		dupErr   = `{"jsonrpc":"2.0","id":12,"error":{"code":-32600,"message":"method not available on this endpoint (blocked: hardhat_*)"}}`
+		// Refused before the block list is read: which of its two methods
+		// would be judged is the question it cannot answer.
+		dupErr   = `{"jsonrpc":"2.0","id":12,"error":{"code":-32600,"message":"JSON-RPC member \"method\" appears more than once"}}`
 		batchErr = `[{"jsonrpc":"2.0","id":21,"error":{"code":-32600,"message":"batch not sent: it holds a method this endpoint does not serve"}},` +
 			`{"jsonrpc":"2.0","id":22,"error":{"code":-32600,"message":"method not available on this endpoint (blocked: anvil_reset)"}}]`
 	)
@@ -294,7 +320,7 @@ func TestWSOpen_BlockedMethodsNeverReachASupplier(t *testing.T) {
 	f.spy.mu.Lock()
 	counted := strings.Join(f.spy.blocked, ",")
 	f.spy.mu.Unlock()
-	if want := "eth|anvil_reset,eth|hardhat_*,eth|anvil_reset,eth|anvil_reset,eth|anvil_reset"; counted != want {
+	if want := "eth|anvil_reset,eth|anvil_reset,eth|anvil_reset,eth|anvil_reset"; counted != want {
 		t.Errorf("blocks counted %s, want %s", counted, want)
 	}
 

@@ -323,6 +323,33 @@ func TestReload_HealthChecksApplyWithWarnings(t *testing.T) {
 	}
 }
 
+// TestReload_HealthCheckSettingsReadAtBootNeedRestart: only the check list and
+// the dedup switch reach the running executor. The cadence, the worker count,
+// the probe timeout and the on/off switch are read once at wire time, so a
+// reload that changes them reports them as needing a restart. It used to
+// report the whole block applied, while probes went on at the old settings.
+func TestReload_HealthCheckSettingsReadAtBootNeedRestart(t *testing.T) {
+	app, path := buildReloadApp(t, reloadTestYAML)
+	rewriteReloadConfig(t, path, reloadTestYAML+`  active_health_checks:
+    enabled: false
+    interval: 7m
+    max_workers: 3
+    probe_timeout: 2s
+`)
+	res, err := app.Reload(t.Context())
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if slices.Contains(res.Applied, "gateway_config.active_health_checks") {
+		t.Errorf("applied = %v: nothing in that block that changed has a seam", res.Applied)
+	}
+	for _, key := range []string{"enabled", "interval", "max_workers", "probe_timeout"} {
+		if want := "gateway_config.active_health_checks." + key; !slices.Contains(res.NeedsRestart, want) {
+			t.Errorf("needs_restart = %v, want %s", res.NeedsRestart, want)
+		}
+	}
+}
+
 // TestReload_UnchangedFileAppliesNothing: a reload of the same file must not
 // claim to have done anything. "applied" is a report, not a checklist.
 func TestReload_UnchangedFileAppliesNothing(t *testing.T) {
@@ -786,6 +813,43 @@ func TestApplyConfig_AppliesPersistsAndClears(t *testing.T) {
 		t.Fatalf("a refused upload must change nothing, got %s", got)
 	}
 
+	// No usable file to go back to: the clear is refused and the upload
+	// stays stored. Deleted first, the running config was then stored nowhere
+	// and a restart came up on something else.
+	path := app.ConfigPath
+	t.Setenv("GATEWAY_CONFIG", "")
+	for name, broken := range map[string]string{"no file and no GATEWAY_CONFIG": "", "a file that does not load": filepath.Join(t.TempDir(), "absent.yaml")} {
+		app.ConfigPath = broken
+		if _, err := app.ClearConfigOverride(t.Context()); err == nil {
+			t.Fatalf("%s: ClearConfigOverride succeeded", name)
+		}
+		if v, ok, _ := app.Overrides.Get(t.Context(), configOverrideKey); !ok || v != uploaded {
+			t.Fatalf("%s: the refused clear removed the stored upload", name)
+		}
+		if got := retryFn("eth").HedgeDelay; got != 25*time.Millisecond {
+			t.Fatalf("%s: a refused clear changed the running config (hedge delay %s)", name, got)
+		}
+	}
+
+	// Started from GATEWAY_CONFIG, with no file: the inline config is what
+	// the upload gives way to. Only a file was ever re-applied, so on such a
+	// gateway the clear deleted the upload and left it running.
+	app.ConfigPath = ""
+	t.Setenv("GATEWAY_CONFIG", strings.Replace(reloadTestYAML, "hedge_delay: 500ms", "hedge_delay: 75ms", 1))
+	if _, err := app.ClearConfigOverride(t.Context()); err != nil {
+		t.Fatalf("ClearConfigOverride, started from GATEWAY_CONFIG: %v", err)
+	}
+	if got := retryFn("eth").HedgeDelay; got != 75*time.Millisecond {
+		t.Fatalf("hedge delay after clear = %s, want GATEWAY_CONFIG's 75ms", got)
+	}
+	if _, ok, _ := app.Overrides.Get(t.Context(), configOverrideKey); ok {
+		t.Fatal("clear must remove the stored override")
+	}
+
+	app.ConfigPath = path
+	if _, err := app.ApplyConfig(t.Context(), []byte(uploaded)); err != nil {
+		t.Fatalf("ApplyConfig: %v", err)
+	}
 	if _, err := app.ClearConfigOverride(t.Context()); err != nil {
 		t.Fatalf("ClearConfigOverride: %v", err)
 	}

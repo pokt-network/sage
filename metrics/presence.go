@@ -1,6 +1,8 @@
 package metrics
 
 import (
+	"strings"
+
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/pokt-network/sage/domain"
@@ -44,6 +46,10 @@ func (c *PresenceCollector) Collect(ch chan<- prometheus.Metric) {
 	if c.rows == nil {
 		return
 	}
+	// One series per label set: a row yielded twice, or two rows whose labels
+	// sanitize to the same values, would be a duplicate, and client_golang
+	// answers a scrape holding one with a 500 for every metric on the page.
+	seen := make(map[string]struct{})
 	for _, serviceID := range c.services {
 		c.rows(string(serviceID), func(labels ...string) {
 			values := make([]string, 0, len(labels)+1)
@@ -51,6 +57,11 @@ func (c *PresenceCollector) Collect(ch chan<- prometheus.Metric) {
 			for _, l := range labels {
 				values = append(values, sanitizeLabel(l))
 			}
+			key := strings.Join(values, "\x00")
+			if _, dup := seen[key]; dup {
+				return
+			}
+			seen[key] = struct{}{}
 			ch <- prometheus.MustNewConstMetric(c.desc, prometheus.GaugeValue, 1, values...)
 		})
 	}

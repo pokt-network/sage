@@ -275,6 +275,9 @@ func (f *ExternalBlockFetcher) fetchREST(ctx context.Context, src config.Externa
 	return f.fetch(req, "fetchREST")
 }
 
+// externalBodyCap is how much of an external source's answer is read.
+const externalBodyCap = 1 << 20
+
 // fetch sends req and parses a block height from its 2xx body. Errors are
 // prefixed with name, the source type's fetcher.
 func (f *ExternalBlockFetcher) fetch(req *http.Request, name string) (uint64, error) {
@@ -284,7 +287,9 @@ func (f *ExternalBlockFetcher) fetch(req *http.Request, name string) (uint64, er
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	// A height answer is a few hundred bytes. The cap is for a source that
+	// answers with something else: the URL is an operator's, the body is not.
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, externalBodyCap))
 	if err != nil {
 		return 0, fmt.Errorf("%s: read body: %w", name, err)
 	}

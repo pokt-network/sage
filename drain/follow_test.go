@@ -45,4 +45,14 @@ func TestFollowPeer_AppliesOnlyThePeersAutoDrains(t *testing.T) {
 	if got := store.Active(ctx, "sei"); len(got) != 1 || got[0].Key != auto {
 		t.Fatalf("Active(sei) = %+v, want the peer's auto drain listed", got)
 	}
+
+	// The same operator drained here too is one drain, listed once with the
+	// later end, not two rows under one key.
+	later := time.Now().Add(3 * time.Hour).Truncate(time.Second)
+	if err := store.Set(ctx, Entry{Key: auto, Until: later, Reason: "ops: also here"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.Active(ctx, "sei"); len(got) != 1 || got[0].Key != auto || !got[0].Until.Equal(later) {
+		t.Fatalf("Active(sei) with the drain in both stores = %+v, want one entry ending %s", got, later)
+	}
 }

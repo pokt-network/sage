@@ -1,9 +1,11 @@
 package shannon
 
 import (
+	"bytes"
 	"errors"
 	"strings"
 
+	"github.com/pokt-network/poktroll/pkg/crypto/protocol"
 	servicetypes "github.com/pokt-network/poktroll/x/service/types"
 	sdk "github.com/pokt-network/shannon-sdk"
 
@@ -18,8 +20,37 @@ const (
 	blacklistReasonBasicValidation = "basic_validation_error"
 	blacklistReasonNilPubKey       = "nil_pubkey"
 	blacklistReasonPubKeyFetch     = "pubkey_fetch_error"
+	blacklistReasonPayloadHash     = "payload_hash_mismatch"
 	blacklistReasonUnknown         = "unknown"
 )
+
+// errPayloadHashMismatch is a response whose signature verifies and whose
+// payload is not the one the signature covers.
+var errPayloadHashMismatch = errors.New("relay response payload does not match its signed hash")
+
+// checkPayloadHash compares a verified response's payload with the hash the
+// supplier signed.
+//
+// Since poktroll v0.1.25 the signable bytes hold PayloadHash and leave the
+// payload out (RelayResponse.GetSignableBytesHash), so that a proof need not
+// carry the payload. The signature therefore says nothing about the payload
+// bytes: anyone on the path to a supplier could swap them and the response
+// still verified. Both relay miners set PayloadHash to the relay hash of the
+// very Payload they marshal (poktroll relay_builders.go and
+// websockets/bridge.go, pocket-relay-miner signer.go), on every transport, so
+// the comparison is exact.
+//
+// A response with no PayloadHash is from a miner older than v0.1.25: its
+// signature covers the payload itself, and there is nothing to compare.
+func checkPayloadHash(resp *servicetypes.RelayResponse) error {
+	if resp == nil || len(resp.PayloadHash) == 0 {
+		return nil
+	}
+	if hash := protocol.GetRelayHashFromBytes(resp.Payload); !bytes.Equal(hash[:], resp.PayloadHash) {
+		return errPayloadHashMismatch
+	}
+	return nil
+}
 
 // isSignatureError reports whether validation failed because the signature does
 // not verify against the supplier's public key.
@@ -68,6 +99,7 @@ func isSupplierValidationError(err error) bool {
 	return errors.Is(err, sdk.ErrRelayResponseValidationUnmarshal) ||
 		errors.Is(err, sdk.ErrRelayResponseValidationBasicValidation) ||
 		errors.Is(err, sdk.ErrRelayResponseValidationNilSupplierPubKey) ||
+		errors.Is(err, errPayloadHashMismatch) ||
 		isSignatureError(err)
 }
 
@@ -94,6 +126,8 @@ func blacklistReason(err error) string {
 		return blacklistReasonNilPubKey
 	case errors.Is(err, sdk.ErrRelayResponseValidationGetPubKey):
 		return blacklistReasonPubKeyFetch
+	case errors.Is(err, errPayloadHashMismatch):
+		return blacklistReasonPayloadHash
 	case isSignatureError(err):
 		return blacklistReasonSignature
 	default:

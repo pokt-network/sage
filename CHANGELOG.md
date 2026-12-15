@@ -28,12 +28,64 @@ A pre-release tag (`vX.Y.Z-rc1`) uses its own section if there is one, else
 
 ### Changed
 
+- A request that names a JSON-RPC member (`jsonrpc`, `id`, `method`, `params`)
+  more than once is refused with HTTP 400 and `-32600` (WebSocket: the same
+  error on the frame) instead of relayed. Parsers disagree about which copy
+  counts, so the gateway and the node could read two different requests.
+- Request bodies over 1 MiB share a 128 MiB in-flight budget; a request that
+  cannot get its share within 10 s is answered 503 with `Retry-After: 1`. A
+  request for a service that is not configured has at most 64 KiB of its body
+  read before its 400.
+- A relay response's payload is checked against the hash its signature covers.
+  A mismatch fails the relay and blacklists the supplier for the session
+  (`payload_hash_mismatch`).
+- Block height: with two or more parties reporting, the perceived head rises
+  no further than one sync allowance above the second-highest party. One
+  party running ahead no longer moves the floor every other party is filtered
+  by.
+- Reputation: a key with no signal for the idle TTL no longer votes on its
+  pool's chronic baseline (`docs/scoring.md`).
+- `PUT /admin/flags/{flag}` and its per-service form answer 404 for a flag
+  that does not exist and 400 for a body without `enabled`. Both were a 200;
+  `{}` turned the flag off.
+- `POST /admin/reload` reports `active_health_checks` `enabled`, `interval`,
+  `max_workers`, `probe_timeout`, `min_traffic_signals` and `peer_probe_stream`
+  under `needs_restart`. It reported the whole block applied; only `local` and
+  `disable_backend_url_dedup` are.
+- `DELETE /admin/config` loads and validates the file before it removes the
+  uploaded config, and removes nothing when the file cannot be used.
+- CI runs the vulnerability scan daily as well as on every push.
+
 - Dependencies: golang.org/x/net v0.63.0 (an HTTP/2 client fix), and with it
   x/crypto v0.59.0, a tagged release in place of a pseudo-version.
 - Go 1.27.5 and golang.org/x/net v0.64.0 (with it x/crypto v0.60.0), for six
   advisories published 2026-12-08: memory and CPU exhaustion in `net/http`,
   `encoding/json` and `mime/multipart`, and an HTTPS-proxy connection pooled
   under the wrong authority (GO-2026-7037, -7038, -7039, -7049, -7051, -7052).
+
+### Fixed
+
+- An empty 2xx answer to a JSON-RPC notification was graded as a failed relay
+  against the supplier that sent it.
+- A supplier status outside 200–599 inside a relay response reached
+  `WriteHeader`; it is answered as 502.
+- CometBFT: a pruned-height sentence anywhere in a response body, including in
+  an echoed `id`, marked the host as pruned. Only the error's own message and
+  data are read.
+- The over-serviced wording inside a node's answer was read as the relay
+  miner's refusal, so the relay went unscored.
+- A domain ban or release made while Redis was away was undone on that replica
+  by its next poll; it is now kept and sent again until Redis takes it.
+- The probe leader stood down after a Redis blip shorter than its lock, and no
+  replica probed until the lock expired.
+- A drain held under two keys for one target, or a row yielded twice, made the
+  whole `/metrics` scrape fail.
+- The endpoint's host was misread for a supplier URL with a user part, a
+  query, a fragment or an IPv6 literal, which is what domain blocks and
+  per-domain grouping match on.
+- Session validation fetched a supplier's public key with no deadline.
+- gRPC-Web answers, external block-height answers and the traffic sampler's
+  method names were read or kept without a size limit.
 
 ## [0.1.0] - 2026-12-05
 

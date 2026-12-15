@@ -2,6 +2,7 @@ package domain
 
 import (
 	"encoding/json"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -81,6 +82,19 @@ func (p Payload) HTTPMethod() string { return p.httpMethod }
 // ContentType returns the media type for the backend ("" means
 // application/json).
 func (p Payload) ContentType() string { return p.contentType }
+
+// UpstreamStatus is the HTTP status SAGE takes from a supplier: code when it
+// is one a final response can carry (200-599), 502 otherwise. The code comes
+// out of the supplier's signed payload as any uint32, and it becomes both a
+// metric label and the client's status line: every new value was a new series
+// kept for the life of the process, and one outside 100-999 makes net/http
+// panic in WriteHeader. A 1xx is not a final answer either.
+func UpstreamStatus(code int) int {
+	if code < 200 || code > 599 {
+		return http.StatusBadGateway
+	}
+	return code
+}
 
 // Response holds the result of a relay.
 type Response struct {

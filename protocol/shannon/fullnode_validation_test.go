@@ -25,13 +25,16 @@ type fakePubKeyFetcher struct {
 	err error
 	// calls counts lookups that reached this fetcher rather than the cache.
 	calls int
+	// bounded is whether the last lookup's context carried a deadline.
+	bounded bool
 }
 
-func (f *fakePubKeyFetcher) GetPubKeyFromAddress(_ context.Context, address string) (cryptotypes.PubKey, error) {
+func (f *fakePubKeyFetcher) GetPubKeyFromAddress(ctx context.Context, address string) (cryptotypes.PubKey, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	f.calls++
+	_, f.bounded = ctx.Deadline()
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -255,4 +258,53 @@ func (s *sequencedFetcher) GetPubKeyFromAddress(ctx context.Context, address str
 	s.mu.Unlock()
 
 	return s.first.GetPubKeyFromAddress(ctx, address)
+}
+
+// Since poktroll v0.1.25 the supplier signs the payload's hash, not the
+// payload, so a verifying signature says nothing about the payload bytes: a
+// response whose payload was swapped on the way still verified. The payload
+// must be the one the signed hash names, and a swap is the supplier's to
+// answer for like a bad signature. A response with no hash (an older miner,
+// whose signature covers the payload itself) verifies as before.
+func TestValidateRelayResponse_PayloadMustMatchTheSignedHash(t *testing.T) {
+	key := newSupplierKey()
+	fetcher := &fakePubKeyFetcher{answers: map[string]cryptotypes.PubKey{key.address: key.pub}}
+	fn := newValidatingFullNode(fetcher)
+
+	var signed servicetypes.RelayResponse
+	if err := signed.Unmarshal(signedRelayResponse(t, key, []byte(`{"result":"0x1"}`))); err != nil {
+		t.Fatal(err)
+	}
+	// Sign it the way a current miner does: over the hash.
+	if err := signed.UpdatePayloadHash(); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := signed.GetSignableBytesHash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if signed.Meta.SupplierOperatorSignature, err = key.priv.Sign(hash[:]); err != nil {
+		t.Fatal(err)
+	}
+	honest, _ := signed.Marshal()
+	if _, err := fn.ValidateRelayResponse(key.address, honest); err != nil {
+		t.Fatalf("the payload the supplier hashed should verify: %v", err)
+	}
+	if !fetcher.bounded {
+		t.Error("the public key was fetched with no deadline: a hung full node holds the relay for as long as it hangs")
+	}
+
+	signed.Payload = []byte(`{"result":"0xdead"}`)
+	swapped, _ := signed.Marshal()
+	_, err = fn.ValidateRelayResponse(key.address, swapped)
+	if !errors.Is(err, errPayloadHashMismatch) {
+		t.Fatalf("a swapped payload: err = %v, want errPayloadHashMismatch", err)
+	}
+	if !isSupplierValidationError(err) || blacklistReason(err) != blacklistReasonPayloadHash {
+		t.Errorf("a swapped payload: supplier-attributable=%v reason=%q, want true and %q",
+			isSupplierValidationError(err), blacklistReason(err), blacklistReasonPayloadHash)
+	}
+	if isPubKeyRelatedError(err) {
+		t.Error("a swapped payload is not a key problem: it must not trigger a key refetch")
+	}
 }

@@ -26,6 +26,10 @@ const (
 	// not the whole body.
 	sampleBytes = 200
 
+	// methodBytes is how much of a JSON-RPC method name is kept. Real names
+	// are under 64 bytes.
+	methodBytes = 128
+
 	// hashBytes caps how much of a non-JSON-RPC body is fed to the
 	// fingerprint hash. A REST or gRPC body has no "params" member to reduce
 	// it to, so the whole body would otherwise be compacted and hashed — work
@@ -294,7 +298,11 @@ func fingerprintPayload(p domain.Payload) (method string, fp uint64, sample stri
 	if isJSONRPCShaped(p.RPCType()) {
 		if method = p.Method(); method != "" {
 			params := compactJSON(gjson.GetBytes(data, "params").Raw)
-			return method, hashFNV64(method + "\x00" + params), sample
+			fp = hashFNV64(method + "\x00" + params)
+			// The name is a client's string and is kept as a map key per
+			// window: a megabyte "method" was a megabyte held per distinct
+			// one. The hash above still tells two long names apart.
+			return truncate([]byte(method), methodBytes), fp, sample
 		}
 	}
 

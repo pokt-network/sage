@@ -5,12 +5,20 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Daily, for the vulnerabilities job alone. An advisory is published against
+  # code that has not changed, so a gate that runs only on a push says nothing
+  # about a quiet week: main sat on two fixed advisories until the next commit
+  # happened to trip over them.
+  schedule:
+    - cron: "17 6 * * *"
 
 permissions:
   contents: read
 
+# The scheduled run has a group of its own: sharing main's, it would cancel
+# the run of a commit pushed a moment earlier.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'schedule' && 'schedule' || 'change' }}
   cancel-in-progress: true
 
 # Every job below turns setup-go's built-in cache off and caches by hand. That
@@ -31,6 +39,7 @@ concurrency:
 jobs:
   test:
     name: test
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -82,6 +91,7 @@ jobs:
 
   docs:
     name: docs
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -172,6 +182,7 @@ jobs:
 
   lint:
     name: lint
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
