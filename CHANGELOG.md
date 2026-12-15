@@ -30,6 +30,10 @@ A pre-release tag (`vX.Y.Z-rc1`) uses its own section if there is one, else
 
 - Dependencies: golang.org/x/net v0.63.0 (an HTTP/2 client fix), and with it
   x/crypto v0.59.0, a tagged release in place of a pseudo-version.
+- Go 1.27.5 and golang.org/x/net v0.64.0 (with it x/crypto v0.60.0), for six
+  advisories published 2026-12-08: memory and CPU exhaustion in `net/http`,
+  `encoding/json` and `mime/multipart`, and an HTTPS-proxy connection pooled
+  under the wrong authority (GO-2026-7037, -7038, -7039, -7049, -7051, -7052).
 
 ## [0.1.0] - 2026-12-05
 
