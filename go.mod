@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	cosmossdk.io/depinject v1.2.1
-	github.com/cosmos/cosmos-sdk v0.53.8
+	github.com/cosmos/cosmos-sdk v0.53.9
 	github.com/gorilla/websocket v1.5.3
 	github.com/pokt-network/poktroll v0.1.37
 	github.com/pokt-network/ring-go v0.2.1
@@ -13,7 +13,7 @@ require (
 	github.com/prometheus/client_model v0.6.3
 	github.com/redis/go-redis/v9 v9.24.1
 	github.com/stretchr/testify v1.12.1
-	github.com/tidwall/gjson v1.20.7
+	github.com/tidwall/gjson v1.21.3
 	github.com/tsenart/vegeta/v12 v12.13.0
 	golang.org/x/net v0.63.0
 	golang.org/x/sync v0.25.0
@@ -40,8 +40,8 @@ require (
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bgentry/speakeasy v0.2.0 // indirect
 	github.com/bytedance/gopkg v0.1.3 // indirect
-	github.com/bytedance/sonic v1.15.4 // indirect
-	github.com/bytedance/sonic/loader v0.5.2 // indirect
+	github.com/bytedance/sonic v1.15.5 // indirect
+	github.com/bytedance/sonic/loader v0.5.3 // indirect
 	github.com/cenkalti/backoff/v4 v4.3.0 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/cloudflare/circl v1.6.3 // indirect
@@ -148,8 +148,8 @@ require (
 	github.com/syndtr/goleveldb v1.0.1-0.20220721030215-126854af5e6d // indirect
 	github.com/tendermint/go-amino v0.16.0 // indirect
 	github.com/tidwall/btree v1.8.1 // indirect
-	github.com/tidwall/match v1.1.1 // indirect
-	github.com/tidwall/pretty v1.3.0 // indirect
+	github.com/tidwall/match v1.2.0 // indirect
+	github.com/tidwall/pretty v1.3.1 // indirect
 	github.com/twitchyliquid64/golang-asm v0.15.1 // indirect
 	github.com/ugorji/go/codec v1.2.11 // indirect
 	github.com/zondax/golem v0.27.0 // indirect
