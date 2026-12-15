@@ -276,6 +276,10 @@ func applyPeerProbeSelf(cfg *Config) []string {
 // dropped from the chain with a warning instead. The value says why it went.
 var removedMiddleware = map[string]string{
 	"tracing": "it only logged two debug lines per relay; debug_log and the stage timings cover it",
+	// Removed 2026-12-15. It moved a client's last write supplier to the
+	// front of the candidate list, and selection has drawn at random within a
+	// tier since the first commit, so it never steered a request.
+	"supplier_affinity": "it reordered a candidate list that selection draws from at random, so it never pinned a supplier",
 }
 
 // dropRemovedMiddleware strips removedMiddleware names from both chain

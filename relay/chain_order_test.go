@@ -236,8 +236,8 @@ func TestValidateChainOrder_MetricsPosition(t *testing.T) {
 	}
 }
 
-// The links added on 2026-09-04: a chain that placed affinity after selection,
-// or hedge outside timeout, loaded fine and silently disabled the reader.
+// The links added on 2026-09-04: a chain that placed hedge outside timeout
+// loaded fine and silently disabled the reader.
 func TestValidateChainOrder_FieldLinksAreRules(t *testing.T) {
 	swap := func(a, b string) []string {
 		order := DefaultChainOrder()
@@ -246,10 +246,8 @@ func TestValidateChainOrder_FieldLinksAreRules(t *testing.T) {
 		return order
 	}
 	for _, tc := range []struct{ before, after string }{
-		{MWSupplierAffinity, MWSelectEndpoint},
 		{MWTimeout, MWHedge},
 		{MWObserve, MWHeuristic},
-		{MWClientIP, MWSupplierAffinity},
 	} {
 		if err := ValidateChainOrder(swap(tc.before, tc.after)); err == nil {
 			t.Errorf("%s after %s was accepted; the reader would run before its writer", tc.before, tc.after)

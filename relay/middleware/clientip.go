@@ -15,7 +15,7 @@ const forwardedForHeader = "X-Forwarded-For"
 
 // ClientIP resolves the address a request is attributed to and stores it on
 // ctx.ClientIP, once, near the front of the chain so every later concern —
-// rate limiting, supplier affinity, abuse controls — reads one agreed answer
+// rate limiting, abuse controls — reads one agreed answer
 // instead of each re-deriving it from the raw request and disagreeing.
 //
 // trustedProxies are the CIDRs of proxies that sit in front of the gateway.

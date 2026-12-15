@@ -40,7 +40,7 @@ The chain positions are what make the difference between those two:
 
 ```
 … cache → batch → singleflight → observe → retry → hedge
-    → supplier_affinity → circuit_break → select_endpoint → score → heuristic
+    → circuit_break → select_endpoint → score → heuristic
     → send_relay
 ```
 

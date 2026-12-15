@@ -8,29 +8,28 @@ import (
 // Canonical middleware names. Use these constants when constructing a chain
 // so the invariant validator can recognize each link.
 const (
-	MWShadow           = "shadow"
-	MWTimeout          = "timeout"
-	MWRequestID        = "request_id"
-	MWClientIP         = "client_ip"
-	MWMetrics          = "metrics"
-	MWParse            = "parse"
-	MWValidate         = "validate"
-	MWMethodFilter     = "method_filter"
-	MWCache            = "cache"
-	MWBatch            = "batch"
-	MWSingleflight     = "singleflight"
-	MWObserve          = "observe"
-	MWQuorum           = "quorum"
-	MWRetry            = "retry"
-	MWHedge            = "hedge"
-	MWSupplierAffinity = "supplier_affinity"
-	MWCircuitBreak     = "circuit_break"
-	MWMethodBlocks     = "method_blocks"
-	MWSelectEndpoint   = "select_endpoint"
-	MWScore            = "score"
-	MWDebugLog         = "debug_log"
-	MWHeuristic        = "heuristic"
-	MWSendRelay        = "send_relay"
+	MWShadow         = "shadow"
+	MWTimeout        = "timeout"
+	MWRequestID      = "request_id"
+	MWClientIP       = "client_ip"
+	MWMetrics        = "metrics"
+	MWParse          = "parse"
+	MWValidate       = "validate"
+	MWMethodFilter   = "method_filter"
+	MWCache          = "cache"
+	MWBatch          = "batch"
+	MWSingleflight   = "singleflight"
+	MWObserve        = "observe"
+	MWQuorum         = "quorum"
+	MWRetry          = "retry"
+	MWHedge          = "hedge"
+	MWCircuitBreak   = "circuit_break"
+	MWMethodBlocks   = "method_blocks"
+	MWSelectEndpoint = "select_endpoint"
+	MWScore          = "score"
+	MWDebugLog       = "debug_log"
+	MWHeuristic      = "heuristic"
+	MWSendRelay      = "send_relay"
 )
 
 // DefaultChainOrder is the middleware order used when a config does not set
@@ -71,7 +70,6 @@ func DefaultChainOrder() []string {
 		// client_requests_total = 1.000 (2026-09-01) — which is what
 		// sage_client_requests_total is for.
 		MWMetrics,
-		MWSupplierAffinity,
 		MWCircuitBreak,
 		MWMethodBlocks,
 		MWSelectEndpoint,
@@ -210,10 +208,7 @@ func ValidateChainOrder(names []string) error {
 
 		// Every link below is a field one middleware writes and another reads.
 		// Without a rule, a YAML chain that swaps two of them disables the
-		// reader silently: supplier_affinity after select_endpoint rewrites a
-		// list nothing reads any more.
-		{MWSupplierAffinity, MWSelectEndpoint, "supplier_affinity reorders ctx.Endpoints before selection reads it"},
-		{MWClientIP, MWSupplierAffinity, "supplier_affinity keys on ctx.ClientIP, which client_ip sets"},
+		// reader silently.
 		{MWTimeout, MWHedge, "the deadline must bound the whole race, not one arm"},
 		{MWObserve, MWHeuristic, "observe reads ctx.HeuristicResult on the way out"},
 		{MWDebugLog, MWSendRelay, "debug_log reads ctx.Endpoint and ctx.Response after send_relay"},

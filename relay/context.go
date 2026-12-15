@@ -35,7 +35,7 @@ type Context struct {
 
 	// Set by ClientIP middleware: the address this request is attributed to,
 	// resolved once from the peer and any trusted forwarded headers so every
-	// downstream concern (rate limiting, affinity, abuse controls) agrees on who
+	// downstream concern (rate limiting, abuse controls) agrees on who
 	// the client is. Invalid (zero value) when the middleware is not in the chain
 	// or the address could not be determined — callers must check IsValid.
 	ClientIP netip.Addr
@@ -77,9 +77,8 @@ type Context struct {
 	Attempts []string
 	// Endpoints is the candidate list select_endpoint chooses from. It is
 	// filled by select_endpoint (from the protocol) and PRUNED, in chain
-	// order, by supplier_affinity (reordered), circuit_break (broken domains
-	// out), method_blocks (blocked hosts out), retry and hedge (the attempt
-	// that just failed out). Every pruner runs before select_endpoint; the
+	// order, by circuit_break (broken domains out), method_blocks (blocked
+	// hosts out), retry and hedge (the attempt that just failed out). Every pruner runs before select_endpoint; the
 	// mustPrecede rules in chain_order.go hold that order.
 	Endpoints domain.EndpointAddrList
 

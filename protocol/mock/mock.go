@@ -56,7 +56,7 @@ func New(serviceIDs []domain.ServiceID, endpointCount int, latency time.Duration
 	}
 
 	// Address format mirrors Shannon: "<supplier>-<url>". Distinct domains so
-	// circuit breaking and supplier affinity treat each endpoint independently.
+	// circuit breaking treats each endpoint independently.
 	endpoints := make(domain.EndpointAddrList, endpointCount)
 	index := make(map[domain.EndpointAddr]int, endpointCount)
 	for i := range endpoints {

@@ -910,9 +910,6 @@ func Build(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, 
 		return middleware.Retry(flags, retryFn, recorder, middleware.RetryOptions{Reputation: repSvc, Endpoints: proto})
 	})
 	mwReg.Register(relay.MWHedge, func() relay.Middleware { return middleware.Hedge(flags, retryFn, recorder, proto) })
-	mwReg.Register(relay.MWSupplierAffinity, func() relay.Middleware {
-		return middleware.SupplierAffinity(flags, 10*time.Second)
-	})
 	mwReg.Register(relay.MWCircuitBreak, func() relay.Middleware {
 		return middleware.CircuitBreak(cb, proto, flags, recorder)
 	})

@@ -13,7 +13,6 @@ const (
 	FlagHeuristic           = "heuristic"
 	FlagObservationPipeline = "observation_pipeline"
 	FlagHealthChecks        = "health_checks"
-	FlagSupplierAffinity    = "supplier_affinity"
 	FlagDebugLog            = "debug_log"
 	FlagShadowMode          = "shadow_mode"
 	FlagWebsocketRelays     = "websocket_relays"
@@ -447,7 +446,6 @@ var DefaultFlags = map[string]bool{
 	FlagHeuristic:           true,
 	FlagObservationPipeline: true,
 	FlagHealthChecks:        true,
-	FlagSupplierAffinity:    true,
 	FlagDebugLog:            false,
 	FlagShadowMode:          false,
 	FlagWebsocketRelays:     true,

@@ -41,7 +41,6 @@ HTTP Request
                         [Retry]  — retry with endpoint rotation
                           [Hedge]    — race primary vs delayed secondary
                             [Metrics]  — one sage_relay_total + latency observation per attempt
-                              [Affinity] — sticky supplier after writes
                                 [CircuitBreak] — skip broken domains
                                 [MethodBlocks] — skip hosts blocked for this method
                                   [SelectEndpoint] — reputation + QoS filtering
@@ -284,7 +283,6 @@ likely a chain-wide slowdown than every operator down at once.
 | heuristic | on | Response quality analysis. Gates body analysis only: transport errors are graded on the way out regardless of the flag, because attribution is what the breaker, the method blocks and reputation key on |
 | observation_pipeline | on | Async deep parsing |
 | health_checks | on | Active endpoint health checks |
-| supplier_affinity | on | Sticky supplier after write operations |
 | websocket_relays | on | WebSocket relay path (bidirectional bridge) |
 | operator_aware_selection | on | Per-operator concentration cap; operator-aware retry/hedge |
 | debug_log | off | Per-attempt request/response logging at debug level: verb, path, method, the URL dialed for the RPC type, bodies, status, error |

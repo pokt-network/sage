@@ -63,6 +63,15 @@ A pre-release tag (`vX.Y.Z-rc1`) uses its own section if there is one, else
   `encoding/json` and `mime/multipart`, and an HTTPS-proxy connection pooled
   under the wrong authority (GO-2026-7037, -7038, -7039, -7049, -7051, -7052).
 
+### Removed
+
+- The `supplier_affinity` middleware and its feature flag. After a write it
+  moved the client's last supplier to the front of the candidate list, and
+  selection draws at random within a tier, so it never pinned a supplier. No
+  routing changes. A `middleware_chain` that names it still loads: the name
+  is skipped with a startup warning, as is a `feature_flags` entry for it. A
+  WebSocket connection stays on one supplier as before.
+
 ### Fixed
 
 - An empty 2xx answer to a JSON-RPC notification was graded as a failed relay
