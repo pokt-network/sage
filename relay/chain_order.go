@@ -11,7 +11,6 @@ const (
 	MWShadow         = "shadow"
 	MWTimeout        = "timeout"
 	MWRequestID      = "request_id"
-	MWClientIP       = "client_ip"
 	MWMetrics        = "metrics"
 	MWParse          = "parse"
 	MWValidate       = "validate"
@@ -43,7 +42,6 @@ func DefaultChainOrder() []string {
 		// --- Outermost (runs first) ---
 		MWShadow,
 		MWRequestID,
-		MWClientIP,
 		MWParse,
 		MWValidate,
 		// Before everything that could answer or fan out: a blocked method

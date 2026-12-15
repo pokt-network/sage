@@ -71,6 +71,11 @@ A pre-release tag (`vX.Y.Z-rc1`) uses its own section if there is one, else
   routing changes. A `middleware_chain` that names it still loads: the name
   is skipped with a startup warning, as is a `feature_flags` entry for it. A
   WebSocket connection stays on one supplier as before.
+- The `client_ip` middleware and `relay.Context.ClientIP`. Its only reader
+  was `supplier_affinity`. The WebSocket connection caps and notification
+  budgets resolve the client themselves, as before, and `trusted_proxies`
+  still applies to them. A `middleware_chain` that names it still loads, with
+  a startup warning.
 
 ### Fixed
 

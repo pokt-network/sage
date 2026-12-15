@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
-	"net/netip"
 	"sync/atomic"
 
 	"github.com/pokt-network/sage/domain"
@@ -32,13 +31,6 @@ type Context struct {
 	Logger      *slog.Logger
 	// RequestID is set by request_id only.
 	RequestID string
-
-	// Set by ClientIP middleware: the address this request is attributed to,
-	// resolved once from the peer and any trusted forwarded headers so every
-	// downstream concern (rate limiting, abuse controls) agrees on who
-	// the client is. Invalid (zero value) when the middleware is not in the chain
-	// or the address could not be determined — callers must check IsValid.
-	ClientIP netip.Addr
 
 	// Set by Parse middleware
 	ServiceID domain.ServiceID

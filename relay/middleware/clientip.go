@@ -7,16 +7,14 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
-
-	"github.com/pokt-network/sage/relay"
 )
 
 const forwardedForHeader = "X-Forwarded-For"
 
-// ClientIP resolves the address a request is attributed to and stores it on
-// ctx.ClientIP, once, near the front of the chain so every later concern —
-// rate limiting, abuse controls — reads one agreed answer
-// instead of each re-deriving it from the raw request and disagreeing.
+// RequestClientIP returns the function that resolves the address a request is
+// attributed to. Every per-client decision calls it, so they agree on who the
+// client is instead of each re-deriving it from the raw request. The WebSocket
+// relayer is the caller today (connection caps, notification budgets).
 //
 // trustedProxies are the CIDRs of proxies that sit in front of the gateway.
 // X-Forwarded-For is believed ONLY when the request's immediate peer is inside
@@ -26,25 +24,11 @@ const forwardedForHeader = "X-Forwarded-For"
 //
 // Behind a proxy this is the difference between attributing traffic to each real
 // client and attributing all of it to the proxy, and between a client being able
-// to forge its identity with a header and not. Both matter the moment anything
-// keys a decision on the client — which is the point of resolving it here rather
-// than leaving each module to guess.
-func ClientIP(trustedProxies []netip.Prefix) relay.Middleware {
-	resolve := RequestClientIP(trustedProxies)
-	return func(next relay.Handler) relay.Handler {
-		return relay.HandlerFunc(func(ctx *relay.Context) error {
-			if ctx.HTTPRequest != nil {
-				ctx.ClientIP = resolve(ctx.HTTPRequest)
-			}
-			return next.HandleRelay(ctx)
-		})
-	}
-}
-
-// RequestClientIP returns the same attribution ClientIP stores on the relay
-// context, for a path that never enters the chain: the WebSocket upgrade goes
-// straight from the router to the WS relayer, and a per-client decision there
-// must agree with the one the HTTP path makes about the same client.
+// to forge its identity with a header and not.
+//
+// It was also a middleware, client_ip, that stored the answer on the relay
+// context. Nothing in the chain read it once supplier_affinity went
+// (2026-12-15), so a middleware that needs the client calls this.
 func RequestClientIP(trustedProxies []netip.Prefix) func(*http.Request) netip.Addr {
 	return func(req *http.Request) netip.Addr {
 		return resolveClientIP(req.RemoteAddr, req.Header.Values(forwardedForHeader), trustedProxies)

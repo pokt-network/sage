@@ -96,15 +96,14 @@ runs first:
 
 ```
 HTTP Request
-  [ClientIP]         resolve attributed client (trusted-proxy aware)
-   [Parse]           service ID, RPC type, load QoS plugin
-    [Cache]          LRU for finalized data
-     [Retry]         retry with endpoint rotation
-      [Hedge]        race primary vs delayed secondary
-       [CircuitBreak]      skip broken domains
-        [SelectEndpoint]   reputation + QoS filtering
-         [Heuristic]       grade response, attribute the error
-          [SendRelay]      sign, send, validate
+  [Parse]           service ID, RPC type, load QoS plugin
+   [Cache]          LRU for finalized data
+    [Retry]         retry with endpoint rotation
+     [Hedge]        race primary vs delayed secondary
+      [CircuitBreak]      skip broken domains
+       [SelectEndpoint]   reputation + QoS filtering
+        [Heuristic]       grade response, attribute the error
+         [SendRelay]      sign, send, validate
 ```
 
 *(abridged — the full chain and its ordering rules are in `ARCHITECTURE.md`.)*
@@ -133,7 +132,7 @@ protocol code. Register a named middleware in `cmd/sagegw.Build`, name it in
 name, registration, feature flag, config, test — is in
 **[`docs/middleware.md`](docs/middleware.md)**, along with the conventions worth
 knowing before you start (the shallow `Context.Clone`, the single-source
-feature-flag list, reading `ctx.ClientIP` for per-client state).
+feature-flag list, resolving the client with `middleware.RequestClientIP`).
 
 Adding a chain instead? **[`docs/qos-plugins.md`](docs/qos-plugins.md)**.
 

@@ -272,7 +272,7 @@ type RouterConfig struct {
 	// TrustedProxies lists the CIDR ranges of proxies in front of the gateway
 	// (haproxy, a load balancer, a CDN). X-Forwarded-For is believed only when a
 	// request's immediate peer is inside one of these ranges; from any other peer
-	// it is client-supplied and ignored when resolving ctx.ClientIP.
+	// it is client-supplied and ignored when resolving the client address.
 	//
 	// Empty means trust no proxy, so the client is always the direct peer. That
 	// is the un-spoofable default, and the safe zero value: the dangerous

@@ -870,7 +870,6 @@ func Build(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*App, 
 		return middleware.Timeout(middleware.AttemptScaledTimeout(timeoutFn, retryFn))
 	})
 	mwReg.Register(relay.MWRequestID, func() relay.Middleware { return middleware.RequestID() })
-	mwReg.Register(relay.MWClientIP, func() relay.Middleware { return middleware.ClientIP(trustedProxies) })
 	mwReg.Register(relay.MWMetrics, func() relay.Middleware { return middleware.Metrics(recorder, metricsOpts...) })
 	rpcTypesFn := func(svcID domain.ServiceID) []string {
 		if sc := cfg.Gateway.GetServiceConfig(string(svcID)); sc != nil {

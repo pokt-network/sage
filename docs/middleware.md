@@ -114,9 +114,11 @@ illustrative exception: it is an `*atomic.Pointer` that exists only because
 Hedge needs to read the primary arm's pick from another goroutine, and reading
 `ctx.Endpoint` for that is a data race.
 
-**Read `ctx.ClientIP`, not `HTTPRequest.RemoteAddr`,** for anything per-client.
-The former is set by the `client_ip` middleware and is trusted-proxy aware;
-behind a proxy the latter is the proxy.
+**Resolve the client with `middleware.RequestClientIP(trustedProxies)`, not
+`HTTPRequest.RemoteAddr`,** for anything per-client. The former is
+trusted-proxy aware; behind a proxy the latter is the proxy. Take the function
+as a constructor argument in `cmd/sagegw.Build`, where the WebSocket relayer
+gets the same one.
 
 **Redis is optional.** Fail open when it is nil. Nothing on the hot path may
 hard-require it.

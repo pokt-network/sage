@@ -1007,7 +1007,7 @@ full_node_config:
     host_port: localhost:9090
 gateway_config:
   gateway_mode: centralized
-  middleware_chain: [shadow, tracing, supplier_affinity, request_id]
+  middleware_chain: [shadow, tracing, supplier_affinity, request_id, client_ip]
   unified_services:
     middleware_chain: [tracing, parse]
 `))
@@ -1025,5 +1025,8 @@ gateway_config:
 	}
 	if n := strings.Count(strings.Join(cfg.Warnings, "\n"), `"supplier_affinity"`); n != 1 {
 		t.Errorf("want one warning for supplier_affinity, got %d: %v", n, cfg.Warnings)
+	}
+	if n := strings.Count(strings.Join(cfg.Warnings, "\n"), `"client_ip"`); n != 1 {
+		t.Errorf("want one warning for client_ip, got %d: %v", n, cfg.Warnings)
 	}
 }

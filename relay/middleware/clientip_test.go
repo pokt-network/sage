@@ -1,12 +1,9 @@
 package middleware
 
 import (
-	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"testing"
-
-	"github.com/pokt-network/sage/relay"
 )
 
 func mustPrefixes(t *testing.T, cidrs ...string) []netip.Prefix {
@@ -124,26 +121,15 @@ func TestResolveClientIP_UnparseablePeerIsInvalid(t *testing.T) {
 	}
 }
 
-// TestClientIP_SetsContextField checks the middleware wires the resolver to
-// ctx.ClientIP — the field every downstream module reads.
-func TestClientIP_SetsContextField(t *testing.T) {
-	mw := ClientIP(mustPrefixes(t, "10.0.0.0/8"))
-	var seen netip.Addr
-	h := mw(relay.HandlerFunc(func(ctx *relay.Context) error {
-		seen = ctx.ClientIP
-		return nil
-	}))
-
-	req := httptest.NewRequest(http.MethodPost, "/v1", nil)
+// TestRequestClientIP_ReadsTheRequest checks the resolver is wired to the
+// request's peer and forwarded headers, which is what the WebSocket path calls.
+func TestRequestClientIP_ReadsTheRequest(t *testing.T) {
+	req := httptest.NewRequest("POST", "/v1", nil)
 	req.RemoteAddr = "10.0.0.1:5000"
 	req.Header.Set("X-Forwarded-For", "203.0.113.7")
-	ctx := relay.NewContext(req.Context(), req, nil, nil)
 
-	if err := h.HandleRelay(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if seen.String() != "203.0.113.7" {
-		t.Errorf("ctx.ClientIP = %q, want the forwarded client 203.0.113.7", seen.String())
+	if got := RequestClientIP(mustPrefixes(t, "10.0.0.0/8"))(req); got.String() != "203.0.113.7" {
+		t.Errorf("RequestClientIP = %q, want the forwarded client 203.0.113.7", got)
 	}
 }
 

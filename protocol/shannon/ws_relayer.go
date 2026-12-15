@@ -140,9 +140,9 @@ type WSRelayerDeps struct {
 	// plugin without the interface, means no tracking.
 	QoS *qos.Registry
 
-	// ClientIP attributes an upgrade request to a client, the same way the
-	// HTTP chain's client_ip middleware does (trusted-proxy aware). Optional:
-	// nil takes the direct peer, which behind a proxy is the proxy.
+	// ClientIP attributes an upgrade request to a client (trusted-proxy
+	// aware; middleware.RequestClientIP). Optional: nil takes the direct
+	// peer, which behind a proxy is the proxy.
 	ClientIP func(*http.Request) netip.Addr
 }
 

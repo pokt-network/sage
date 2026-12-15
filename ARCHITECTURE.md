@@ -28,29 +28,28 @@ Every request flows through a composable chain of middleware components. Each mi
 HTTP Request
   [Shadow]           — dry-run mode (process but don't serve)
     [RequestID]    — correlation ID (X-Request-ID header)
-      [ClientIP]   — resolve the attributed client address (trusted-proxy aware)
-        [Parse]    — extract service ID, detect RPC type, load QoS plugin
-          [Validate]     — check RPC type is supported by service
-          [MethodFilter] — refuse a JSON-RPC method the operator blocked (relay.blocked_methods knob)
-            [Timeout]    — per-request deadline (after Parse: resolved per service)
-              [Quorum]   — N operators at once when asked by header (flag, off by default)
-                [Cache]    — LRU response cache for finalized data
-                  [Batch]  — decompose batch → fan-out → recombine
-                    [Singleflight] — coalesce identical concurrent requests
-                      [Observe]    — async reputation + deep parsing
-                        [Retry]  — retry with endpoint rotation
-                          [Hedge]    — race primary vs delayed secondary
-                            [Metrics]  — one sage_relay_total + latency observation per attempt
-                                [CircuitBreak] — skip broken domains
-                                [MethodBlocks] — skip hosts blocked for this method
-                                  [SelectEndpoint] — reputation + QoS filtering
-                                    [Score]        — one reputation signal per attempt
-                                      [DebugLog]   — full request/response logging
-                                        [Heuristic] — response quality analysis
-                                            [SendRelay] — sign, send, validate
+      [Parse]    — extract service ID, detect RPC type, load QoS plugin
+        [Validate]     — check RPC type is supported by service
+        [MethodFilter] — refuse a JSON-RPC method the operator blocked (relay.blocked_methods knob)
+          [Timeout]    — per-request deadline (after Parse: resolved per service)
+            [Quorum]   — N operators at once when asked by header (flag, off by default)
+              [Cache]    — LRU response cache for finalized data
+                [Batch]  — decompose batch → fan-out → recombine
+                  [Singleflight] — coalesce identical concurrent requests
+                    [Observe]    — async reputation + deep parsing
+                      [Retry]  — retry with endpoint rotation
+                        [Hedge]    — race primary vs delayed secondary
+                          [Metrics]  — one sage_relay_total + latency observation per attempt
+                              [CircuitBreak] — skip broken domains
+                              [MethodBlocks] — skip hosts blocked for this method
+                                [SelectEndpoint] — reputation + QoS filtering
+                                  [Score]        — one reputation signal per attempt
+                                    [DebugLog]   — full request/response logging
+                                      [Heuristic] — response quality analysis
+                                          [SendRelay] — sign, send, validate
 ```
 
-Most middleware can be **enabled/disabled at runtime** per-service via feature flags (Redis-backed, no redeploy needed). The structural ones — request_id, client_ip, parse, validate, timeout, metrics, send_relay — always run; they are what makes a request a relay, not a policy about it. method_filter has no flag either: its control is the `relay.blocked_methods` tuning knob, and unset it blocks nothing. Every link where one middleware reads a field another writes is a `mustPrecede` rule in `relay/chain_order.go`, so a YAML chain cannot silently disable a reader by placing it before its writer.
+Most middleware can be **enabled/disabled at runtime** per-service via feature flags (Redis-backed, no redeploy needed). The structural ones — request_id, parse, validate, timeout, metrics, send_relay — always run; they are what makes a request a relay, not a policy about it. method_filter has no flag either: its control is the `relay.blocked_methods` tuning knob, and unset it blocks nothing. Every link where one middleware reads a field another writes is a `mustPrecede` rule in `relay/chain_order.go`, so a YAML chain cannot silently disable a reader by placing it before its writer.
 
 ### Core Abstraction
 

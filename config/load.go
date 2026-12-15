@@ -280,6 +280,8 @@ var removedMiddleware = map[string]string{
 	// front of the candidate list, and selection has drawn at random within a
 	// tier since the first commit, so it never steered a request.
 	"supplier_affinity": "it reordered a candidate list that selection draws from at random, so it never pinned a supplier",
+	// Removed 2026-12-15, with its last reader (supplier_affinity).
+	"client_ip": "it stored the client address for middlewares that no longer exist; the WebSocket path resolves the client itself",
 }
 
 // dropRemovedMiddleware strips removedMiddleware names from both chain

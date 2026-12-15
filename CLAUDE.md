@@ -114,9 +114,9 @@ Adding a chain instead of a middleware: **[`docs/qos-plugins.md`](docs/qos-plugi
 
 Two things worth repeating because they are easy to get wrong from memory:
 
-- Per-client state comes from **`ctx.ClientIP`** (set by the `client_ip`
-  middleware, trusted-proxy aware), not `HTTPRequest.RemoteAddr`, which behind a
-  proxy is the proxy.
+- Per-client state is keyed on **`middleware.RequestClientIP(trustedProxies)`**
+  (trusted-proxy aware), not `HTTPRequest.RemoteAddr`, which behind a proxy is
+  the proxy.
 - A request's service comes from the `Target-Service-Id` header, resolved by
   `Parse` **and re-read in `router.go`** for the WebSocket path. Keep those two
   in sync if you touch service resolution.
