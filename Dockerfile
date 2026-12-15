@@ -27,7 +27,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
     -o /sagegw ./cmd/sagegw
 
 # Stage 2: Runtime
-FROM alpine:3.24
+FROM alpine:3.25
 
 RUN apk --no-cache add ca-certificates tzdata && \
     addgroup -S sage && adduser -S sage -G sage
