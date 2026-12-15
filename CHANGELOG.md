@@ -32,10 +32,10 @@ A pre-release tag (`vX.Y.Z-rc1`) uses its own section if there is one, else
   more than once is refused with HTTP 400 and `-32600` (WebSocket: the same
   error on the frame) instead of relayed. Parsers disagree about which copy
   counts, so the gateway and the node could read two different requests.
-- Request bodies over 1 MiB share a 128 MiB in-flight budget; a request that
-  cannot get its share within 10 s is answered 503 with `Retry-After: 1`. A
-  request for a service that is not configured has at most 64 KiB of its body
-  read before its 400.
+- Request bodies over 1 MiB share a 128 MiB in-flight budget, reserved as the
+  bytes arrive and not from the declared length; a request that waits 10 s
+  for its share is answered 503 with `Retry-After: 1`. A request for a service
+  that is not configured has at most 64 KiB of its body read before its 400.
 - A relay response's payload is checked against the hash its signature covers.
   A mismatch fails the relay and blacklists the supplier for the session
   (`payload_hash_mismatch`).
@@ -94,7 +94,9 @@ A pre-release tag (`vX.Y.Z-rc1`) uses its own section if there is one, else
   per-domain grouping match on.
 - Session validation fetched a supplier's public key with no deadline.
 - gRPC-Web answers, external block-height answers and the traffic sampler's
-  method names were read or kept without a size limit.
+  method names were read or kept without a size limit. A gRPC-Web answer past
+  the service's response ceiling ends as an HTTP one does: not retried, and
+  counted in `sage_oversized_responses_total`.
 
 ## [0.1.0] - 2026-12-05
 

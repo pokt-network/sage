@@ -316,3 +316,92 @@ func TestManager_StartPollsAfterAFailedFirstLoad(t *testing.T) {
 		return len(domains(ap.last())) == 1
 	}, time.Second, time.Millisecond, "the poll never picked up the backend once it answered")
 }
+
+// gatedBackend refuses writes while down, and holds a Save at the gate for
+// as long as the test keeps it there.
+type gatedBackend struct {
+	*MemoryBackend
+	down    atomic.Bool
+	entered chan struct{}
+	gate    chan struct{}
+}
+
+func (b *gatedBackend) Save(ctx context.Context, e Entry) error {
+	if b.down.Load() {
+		return errors.New("redis down")
+	}
+	b.entered <- struct{}{}
+	<-b.gate
+	return b.MemoryBackend.Save(ctx, e)
+}
+
+// A release holds against a poll that is sending the same ban again. The poll
+// used to take its list of owed writes, then write with nothing held: a
+// release made in that gap deleted the ban, the poll saved it afterwards, and
+// every replica took it up again after the operator had been told it was gone.
+func TestManager_AReleaseIsNotUndoneByAPollResendingTheBan(t *testing.T) {
+	ap := &fakeApplier{}
+	be := &gatedBackend{MemoryBackend: NewMemoryBackend(), entered: make(chan struct{}), gate: make(chan struct{})}
+	m := New(ap, be, nil)
+	ctx := context.Background()
+
+	be.down.Store(true)
+	require.ErrorIs(t, m.Set(ctx, Entry{Domain: "x.example"}), ErrPropagation)
+	be.down.Store(false)
+
+	polled := make(chan error, 1)
+	go func() { polled <- m.reload(ctx) }()
+	<-be.entered // the poll is sending the ban again
+
+	released := make(chan error, 1)
+	go func() { released <- m.Release(ctx, "x.example") }()
+	// Time for a release that does not wait for the poll to finish.
+	select {
+	case err := <-released:
+		released <- err
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(be.gate)
+
+	require.NoError(t, <-polled)
+	require.NoError(t, <-released)
+	stored, err := be.Load(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, stored, "the released ban is back in the backend")
+	require.NoError(t, m.reload(ctx))
+	assert.Empty(t, m.Entries(), "the released ban is back on this replica")
+	assert.Empty(t, domains(ap.last()))
+}
+
+// hungBackend never answers a Load: it returns when the caller gives up.
+type hungBackend struct {
+	*MemoryBackend
+	loading chan struct{}
+}
+
+func (b *hungBackend) Load(ctx context.Context) ([]Entry, error) {
+	b.loading <- struct{}{}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// An admin write waits for a poll in progress, so a poll gives up on a backend
+// that does not answer: the ban still lands on this replica.
+func TestManager_AHungPollDoesNotHoldAnAdminWrite(t *testing.T) {
+	ap := &fakeApplier{}
+	be := &hungBackend{MemoryBackend: NewMemoryBackend(), loading: make(chan struct{}, 1)}
+	m := New(ap, be, nil, WithPollInterval(50*time.Millisecond))
+
+	go func() { _ = m.reload(context.Background()) }()
+	<-be.loading
+
+	set := make(chan error, 1)
+	go func() { set <- m.Set(context.Background(), Entry{Domain: "x.example"}) }()
+	select {
+	case err := <-set:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Set is still waiting on a poll whose backend does not answer")
+	}
+	assert.Equal(t, []string{"x.example"}, domains(ap.last()))
+}

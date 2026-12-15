@@ -3,6 +3,7 @@ package shannon
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -402,7 +403,15 @@ func (p *Protocol) sendRelay(
 	var respBz []byte
 	httpStatus := 0
 	if payload.RPCType() == domain.RPCTypeGRPC {
-		respBz, err = p.grpc.send(ctx, url, reqBz, payload.RPCType())
+		respBz, err = p.grpc.send(ctx, url, reqBz, payload.RPCType(), p.maxResponseBytes(serviceID))
+		if errors.Is(err, domain.ErrResponseTooLarge) {
+			// As readResponse answers it: another supplier sends the same
+			// bytes, so it is not retried.
+			p.supplierMetricsRecorder().RecordOversizedResponse(serviceID)
+			p.logger.Warn("SendRelay: supplier response exceeds the response ceiling",
+				"service_id", serviceID, "endpoint_addr", endpointAddr)
+			return nil, domain.NewRelayError(domain.ErrEndpoint, "upstream response too large", err, false)
+		}
 		if err != nil {
 			p.logger.Error("SendRelay: gRPC relay failed",
 				"component", "shannon",

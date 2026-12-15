@@ -55,35 +55,36 @@ type Manager struct {
 	// means never — the memory backend has no peers.
 	pollInterval time.Duration
 
+	// writeMu is held across a whole Set, Release or poll, backend calls
+	// included, so the three never interleave. A poll that was sending an
+	// owed ban again while an admin released it used to write the ban back
+	// after the release had landed, and every replica took it up again. The
+	// wait it costs an admin write is one poll, which reload bounds to
+	// pollInterval.
+	writeMu sync.Mutex
+	// unsent is the writes this replica applied and the backend did not
+	// take, by domain; writeMu guards it. Each poll sends them again and lays
+	// them back over what it loaded. Without it the poll replaced the entries
+	// with the backend's copy, so a ban set while Redis was away was gone
+	// from the one replica that had it a few seconds later, and a release
+	// came back.
+	unsent map[string]unsentWrite
+
 	mu      sync.Mutex
 	base    []config.BlockedDomain
 	entries map[string]Entry
-	// unsent is the writes this replica applied and the backend did not
-	// take, by domain. Each poll sends them again and lays them back over
-	// what it loaded. Without it the poll replaced the entries with the
-	// backend's copy, so a ban set while Redis was away was gone from the one
-	// replica that had it a few seconds later, and a release came back.
-	unsent map[string]unsentWrite
-	seq    uint64
 }
 
 // unsentWrite is one write still owed to the backend.
 type unsentWrite struct {
 	entry   Entry
 	release bool
-	// seq tells a resend that finished apart from a newer write to the same
-	// domain made while it was in flight.
-	seq uint64
 }
 
 // settle records how the backend write for domain ended: owed again when it
-// failed, nothing owed when it landed.
+// failed, nothing owed when it landed. The caller holds writeMu.
 func (m *Manager) settle(domain string, w unsentWrite, err error) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	if err != nil {
-		m.seq++
-		w.seq = m.seq
 		m.unsent[domain] = w
 		return fmt.Errorf("%w: %v", ErrPropagation, err)
 	}
@@ -91,12 +92,11 @@ func (m *Manager) settle(domain string, w unsentWrite, err error) error {
 	return nil
 }
 
-// resend tries each owed write once more and forgets the ones that landed.
+// resend tries the owed writes once more and forgets the ones that landed.
+// The caller holds writeMu, so it stops at the first failure: the backend is
+// most likely still away, and one timeout is enough to hold the lock for.
 func (m *Manager) resend(ctx context.Context) {
-	m.mu.Lock()
-	owed := maps.Clone(m.unsent)
-	m.mu.Unlock()
-	for domain, w := range owed {
+	for domain, w := range m.unsent {
 		var err error
 		if w.release {
 			err = m.backend.Delete(ctx, domain)
@@ -104,13 +104,9 @@ func (m *Manager) resend(ctx context.Context) {
 			err = m.backend.Save(ctx, w.entry)
 		}
 		if err != nil {
-			continue
+			return
 		}
-		m.mu.Lock()
-		if m.unsent[domain].seq == w.seq {
-			delete(m.unsent, domain)
-		}
-		m.mu.Unlock()
+		delete(m.unsent, domain)
 	}
 }
 
@@ -194,6 +190,8 @@ func (m *Manager) Set(ctx context.Context, e Entry) error {
 		e.Since = time.Now().UTC()
 	}
 
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
 	m.mu.Lock()
 	prev, had := m.entries[e.Domain]
 	m.entries[e.Domain] = e
@@ -216,6 +214,8 @@ func (m *Manager) Set(ctx context.Context, e Entry) error {
 func (m *Manager) Release(ctx context.Context, domain string) error {
 	domain = strings.ToLower(strings.TrimSpace(domain))
 
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
 	m.mu.Lock()
 	prev, had := m.entries[domain]
 	if !had {
@@ -263,6 +263,16 @@ func (m *Manager) Len() int {
 // has not taken yet is sent again first, and stands over what was loaded
 // until it lands.
 func (m *Manager) reload(ctx context.Context) error {
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
+	if m.pollInterval > 0 {
+		// An admin write waits for this lock before it applies even here. A
+		// Redis that accepts and never answers holds one command for the
+		// client's retries (four reads of 3 s by default), and a poll is two.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, m.pollInterval)
+		defer cancel()
+	}
 	m.resend(ctx)
 	loaded, err := m.backend.Load(ctx)
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -301,8 +302,9 @@ func fingerprintPayload(p domain.Payload) (method string, fp uint64, sample stri
 			fp = hashFNV64(method + "\x00" + params)
 			// The name is a client's string and is kept as a map key per
 			// window: a megabyte "method" was a megabyte held per distinct
-			// one. The hash above still tells two long names apart.
-			return truncate([]byte(method), methodBytes), fp, sample
+			// one. The hash above still tells two long names apart. Cloned,
+			// because a bare slice of the name keeps all of it alive.
+			return strings.Clone(method[:min(len(method), methodBytes)]), fp, sample
 		}
 	}
 

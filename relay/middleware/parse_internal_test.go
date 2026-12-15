@@ -186,7 +186,7 @@ func TestParse_UnknownServiceBodyIsNotReadToTheCap(t *testing.T) {
 	}
 }
 
-// Bodies over largeBodyThreshold share largeBodyBudget: each holds its size
+// Bodies over largeBodyThreshold share largeBodyBudget: each holds what it read
 // until its request is answered, and one that finds the budget spent is
 // answered 503 instead of being read into memory beside the others.
 func TestReadBody_LargeBodiesShareABudget(t *testing.T) {
@@ -241,5 +241,112 @@ func TestReadBody_LargeBodiesShareABudget(t *testing.T) {
 	// A small body is not held up by it.
 	if rec := parseOnce(t, ctx, "eth", io.NopCloser(bytes.NewReader([]byte(`{"jsonrpc":"2.0","id":1,"method":"eth_chainId"}`))), 47); rec.Code == http.StatusServiceUnavailable {
 		t.Errorf("a small body was refused while the budget was spent")
+	}
+}
+
+// stallingBody sends its first bytes, then blocks until told how to end.
+type stallingBody struct {
+	first   int64
+	stalled chan struct{}
+	end     chan error
+}
+
+func (b *stallingBody) Read(p []byte) (int, error) {
+	if b.first > 0 {
+		n := min(int64(len(p)), b.first)
+		b.first -= n
+		return int(n), nil
+	}
+	select {
+	case b.stalled <- struct{}{}:
+	default:
+	}
+	return 0, <-b.end
+}
+
+func (*stallingBody) Close() error { return nil }
+
+func largeBodiesFree() bool {
+	if !largeBodies.TryAcquire(largeBodyBudget) {
+		return false
+	}
+	largeBodies.Release(largeBodyBudget)
+	return true
+}
+
+// The budget is reserved as the bytes arrive, not from the Content-Length. A
+// connection that declared the cap, sent a megabyte and stalled used to hold
+// the whole claim until the read timeout, so two of them spent the budget and
+// every other large body was answered 503.
+func TestReadBody_AStalledUploadHoldsWhatItSentNotWhatItDeclared(t *testing.T) {
+	body := &stallingBody{first: largeBodyThreshold + 10, stalled: make(chan struct{}, 1), end: make(chan error)}
+	done := make(chan error, 1)
+	go func() {
+		_, release, err := readBody(context.Background(), &http.Request{Body: body, ContentLength: DefaultMaxBodyBytes}, DefaultMaxBodyBytes)
+		release()
+		done <- err
+	}()
+	<-body.stalled
+
+	// The threshold it crossed, and the one chunk it has started on.
+	const held = 2 * largeBodyThreshold
+	if !largeBodies.TryAcquire(largeBodyBudget - held) {
+		t.Error("a stalled upload that sent about a megabyte holds more than two thresholds of the budget")
+	} else {
+		largeBodies.Release(largeBodyBudget - held)
+	}
+
+	body.end <- errors.New("connection reset")
+	if err := <-done; err == nil {
+		t.Error("a body that failed mid-read was returned as read")
+	}
+	if !largeBodiesFree() {
+		t.Fatal("the budget is not whole after a body failed mid-read")
+	}
+}
+
+// However a large body ends, the budget gets back exactly what it held: a
+// short return shrinks the budget until restart, a long one panics.
+func TestReadBody_BudgetIsWholeHoweverALargeBodyEnds(t *testing.T) {
+	const size = 4 << 20
+	read := func(ctx context.Context, maxBody int64) error {
+		_, release, err := readBody(ctx, &http.Request{Body: &countingBody{size: size}, ContentLength: size}, maxBody)
+		release()
+		release()
+		return err
+	}
+
+	if err := read(context.Background(), DefaultMaxBodyBytes); err != nil || !largeBodiesFree() {
+		t.Fatalf("read whole: err=%v, budget free=%v", err, largeBodiesFree())
+	}
+	if err := read(context.Background(), 2<<20); !errors.Is(err, errBodyTooLarge) || !largeBodiesFree() {
+		t.Fatalf("over the cap: err=%v, budget free=%v", err, largeBodiesFree())
+	}
+
+	// Room for half of it: the wait ends part-way through the body.
+	const room = 2 << 20
+	if !largeBodies.TryAcquire(largeBodyBudget - room) {
+		t.Fatal("budget not free")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	err := read(ctx, DefaultMaxBodyBytes)
+	largeBodies.Release(largeBodyBudget - room)
+	if !errors.Is(err, errLargeBodiesBusy) || !largeBodiesFree() {
+		t.Fatalf("budget spent mid-body: err=%v, budget free=%v", err, largeBodiesFree())
+	}
+
+	// A cap above the budget: the body holds all of the budget and is read.
+	big := &countingBody{size: largeBodyBudget + 3<<20}
+	data, release, err := readBody(context.Background(), &http.Request{Body: big, ContentLength: big.size}, big.size)
+	if err != nil || int64(len(data)) != big.size {
+		t.Fatalf("a body past the budget under a cap that allows it: read %d, err=%v", len(data), err)
+	}
+	if largeBodies.TryAcquire(1) {
+		t.Fatal("a body past the budget left some of it free")
+	}
+	release()
+	if !largeBodiesFree() {
+		t.Fatal("the budget is not whole after a body past it")
 	}
 }

@@ -655,3 +655,50 @@ func TestSendRelay_MinerHTTPError_NotBlacklisted(t *testing.T) {
 		t.Errorf("client message leaks internal detail: %q", msg)
 	}
 }
+
+// A gRPC-Web answer past the service's ceiling ends the same way an HTTP one
+// does. It used to be read up to the 256 MiB default whatever the service
+// set, and retried on the next supplier, which sends the same bytes.
+func TestSendRelay_GRPCWebAnswerOverCeilingIsAbandoned(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", grpcWebContentType)
+		_, _ = w.Write(append(encodeGRPCFrame(0, make([]byte, 4096)),
+			encodeGRPCFrame(grpcTrailerFlag, []byte("grpc-status:0\r\n"))...))
+	}))
+	defer server.Close()
+
+	const supplierAddr = "pokt1giant"
+	session := buildRelayTestSession(supplierAddr, server.URL)
+	session.Suppliers[0].Services[0].Endpoints[0].RpcType = sharedtypes.RPCType_GRPC
+	// Valid if it gets that far, so an answer read past the ceiling fails
+	// here on the ceiling and not on what was in it.
+	fnMock := &mockRelayFullNode{session: session, height: 200, validateResponse: &servicetypes.RelayResponse{}}
+	sm := newSessionManager(fnMock, map[domain.ServiceID]struct{}{"eth": {}}, newTestLogger())
+	rec := &recordingMetrics{}
+	p := &Protocol{
+		fullNode:  fnMock,
+		sessions:  sm,
+		signer:    &mockSigner{},
+		bl:        newBlacklist(),
+		ownedApps: map[domain.ServiceID][]string{"eth": {"pokt1app"}},
+		grpc:      newGRPCRelayTransport(GRPCModeWeb, server.Client(), nil),
+		metrics:   rec,
+		logger:    newTestLogger(),
+	}
+	p.SetResponseLimit(func(domain.ServiceID) int64 { return 1024 })
+	var addr domain.EndpointAddr
+	for a := range sm.getOrCreateEndpoints(session) {
+		addr = a
+	}
+
+	_, err := p.SendRelay(context.Background(), "eth", addr, domain.NewPayload([]byte("req"), domain.RPCTypeGRPC, ""))
+	if !errors.Is(err, domain.ErrResponseTooLarge) {
+		t.Fatalf("err = %v, want ErrResponseTooLarge: the service's ceiling is 1024 bytes", err)
+	}
+	if domain.IsRetryable(err) {
+		t.Error("an oversized gRPC-Web answer must not be retried")
+	}
+	if p.bl.IsBlacklisted("eth", supplierAddr) || rec.oversized != 1 {
+		t.Errorf("blacklisted=%v oversized=%d, want false and 1", p.bl.IsBlacklisted("eth", supplierAddr), rec.oversized)
+	}
+}

@@ -161,7 +161,7 @@ func TestSendWeb_RoundTrip(t *testing.T) {
 	defer server.Close()
 
 	tr := newGRPCRelayTransport(GRPCModeWeb, server.Client(), nil)
-	got, err := tr.send(context.Background(), server.URL, relayReq, domain.RPCTypeGRPC)
+	got, err := tr.send(context.Background(), server.URL, relayReq, domain.RPCTypeGRPC, DefaultMaxResponseBodyBytes)
 	if err != nil {
 		t.Fatalf("send: %v", err)
 	}
@@ -197,7 +197,7 @@ func TestSendWeb_NonZeroStatusIsAnError(t *testing.T) {
 	defer server.Close()
 
 	tr := newGRPCRelayTransport(GRPCModeWeb, server.Client(), nil)
-	_, err := tr.send(context.Background(), server.URL, []byte("req"), domain.RPCTypeGRPC)
+	_, err := tr.send(context.Background(), server.URL, []byte("req"), domain.RPCTypeGRPC, DefaultMaxResponseBodyBytes)
 	if err == nil {
 		t.Fatal("expected an error for grpc-status 13")
 	}
@@ -230,7 +230,7 @@ func TestSend_AutoFallsBackToWeb(t *testing.T) {
 	tr := newGRPCRelayTransport(GRPCModeAuto, server.Client(), nil)
 
 	for i := 0; i < 3; i++ {
-		got, err := tr.send(context.Background(), server.URL, []byte("req"), domain.RPCTypeGRPC)
+		got, err := tr.send(context.Background(), server.URL, []byte("req"), domain.RPCTypeGRPC, DefaultMaxResponseBodyBytes)
 		if err != nil {
 			t.Fatalf("relay %d: %v", i, err)
 		}
@@ -316,12 +316,10 @@ func TestSendWeb_AnswerOverTheCeilingIsRefused(t *testing.T) {
 	defer server.Close()
 
 	tr := newGRPCRelayTransport(GRPCModeWeb, server.Client(), nil)
-	tr.maxWebResponse = 1024
-	if _, err := tr.send(context.Background(), server.URL, []byte("req"), domain.RPCTypeGRPC); !errors.Is(err, domain.ErrResponseTooLarge) {
+	if _, err := tr.send(context.Background(), server.URL, []byte("req"), domain.RPCTypeGRPC, 1024); !errors.Is(err, domain.ErrResponseTooLarge) {
 		t.Fatalf("err = %v, want ErrResponseTooLarge", err)
 	}
-	tr.maxWebResponse = 8192
-	if _, err := tr.send(context.Background(), server.URL, []byte("req"), domain.RPCTypeGRPC); err != nil {
+	if _, err := tr.send(context.Background(), server.URL, []byte("req"), domain.RPCTypeGRPC, 8192); err != nil {
 		t.Fatalf("an answer under the ceiling: %v", err)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -410,4 +411,9 @@ func TestObserve_LongMethodNameIsCut(t *testing.T) {
 		assert.Equal(t, 2, stats.Sampled)
 	}
 	assert.Equal(t, 2, summary.Distinct)
+
+	// The kept name is a copy: a slice of the megabyte name holds all of it.
+	p := jsonRPCPayload(t, long, []any{}, 1)
+	name, _, _ := fingerprintPayload(p)
+	assert.NotSame(t, unsafe.StringData(p.Method()), unsafe.StringData(name))
 }

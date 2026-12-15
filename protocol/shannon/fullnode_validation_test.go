@@ -308,3 +308,37 @@ func TestValidateRelayResponse_PayloadMustMatchTheSignedHash(t *testing.T) {
 		t.Error("a swapped payload is not a key problem: it must not trigger a key refetch")
 	}
 }
+
+// A hash field that is present and empty is not "no hash". The signable bytes
+// drop the payload for it as for a real hash, so the signature covers no
+// payload at all: such a response verified with any payload put in it.
+func TestValidateRelayResponse_AnEmptyHashOnTheWireIsNotNoHash(t *testing.T) {
+	key := newSupplierKey()
+	fn := newValidatingFullNode(&fakePubKeyFetcher{answers: map[string]cryptotypes.PubKey{key.address: key.pub}})
+
+	var signed servicetypes.RelayResponse
+	if err := signed.Unmarshal(signedRelayResponse(t, key, []byte(`{"result":"0x1"}`))); err != nil {
+		t.Fatal(err)
+	}
+	signed.PayloadHash = []byte{}
+	hash, err := signed.GetSignableBytesHash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if signed.Meta.SupplierOperatorSignature, err = key.priv.Sign(hash[:]); err != nil {
+		t.Fatal(err)
+	}
+	signed.Payload = []byte(`{"result":"0xdead"}`)
+	// Marshal leaves an empty field out; a sender can still put it on the
+	// wire: field 4, length-delimited, zero bytes long.
+	wire, _ := signed.Marshal()
+	wire = append(wire, 4<<3|2, 0)
+
+	var decoded servicetypes.RelayResponse
+	if err := decoded.Unmarshal(wire); err != nil || decoded.PayloadHash == nil || len(decoded.PayloadHash) != 0 {
+		t.Fatalf("decoded hash = %v (err %v), want empty and non-nil: the case under test", decoded.PayloadHash, err)
+	}
+	if _, err := fn.ValidateRelayResponse(key.address, wire); !errors.Is(err, errPayloadHashMismatch) {
+		t.Fatalf("a payload under an empty signed hash: err = %v, want errPayloadHashMismatch", err)
+	}
+}

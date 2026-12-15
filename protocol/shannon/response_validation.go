@@ -42,8 +42,13 @@ var errPayloadHashMismatch = errors.New("relay response payload does not match i
 //
 // A response with no PayloadHash is from a miner older than v0.1.25: its
 // signature covers the payload itself, and there is nothing to compare.
+//
+// "No" is nil, not empty. The signable bytes leave the payload out whenever
+// the field is non-nil, and a hash field that is on the wire with zero length
+// decodes to an empty non-nil slice: a response built that way is signed over
+// no payload at all, so it is compared like any other and fails.
 func checkPayloadHash(resp *servicetypes.RelayResponse) error {
-	if resp == nil || len(resp.PayloadHash) == 0 {
+	if resp == nil || resp.PayloadHash == nil {
 		return nil
 	}
 	if hash := protocol.GetRelayHashFromBytes(resp.Payload); !bytes.Equal(hash[:], resp.PayloadHash) {

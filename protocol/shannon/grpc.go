@@ -1,7 +1,6 @@
 package shannon
 
 import (
-	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/binary"
@@ -70,12 +69,6 @@ type grpcRelayTransport struct {
 	mode       string
 	httpClient *http.Client
 	logger     *slog.Logger
-	// maxWebResponse caps a gRPC-Web answer; zero means
-	// DefaultMaxResponseBodyBytes. The HTTP relay path has had a ceiling
-	// since a gigabyte answer OOM-killed a pod (readResponse); this path
-	// read whatever the supplier sent.
-	maxWebResponse int64
-
 	// conns caches one *grpc.ClientConn per supplier host. A ClientConn is a
 	// long-lived multiplexed connection; building one per relay would pay a TLS
 	// handshake every time and defeat HTTP/2 entirely.
@@ -164,7 +157,12 @@ func (t *grpcRelayTransport) sweepIdleConns(now time.Time) {
 // than a decoded message is deliberate: the supplier's signature covers what it
 // sent, so re-encoding a decoded message before validating would be checking a
 // signature against something the supplier never actually produced.
-func (t *grpcRelayTransport) send(ctx context.Context, supplierURL string, relayReqBz []byte, rpcType domain.RPCType) ([]byte, error) {
+//
+// limit is the service's response ceiling, and it bounds a gRPC-Web answer:
+// the HTTP relay path has had one since a gigabyte answer OOM-killed a pod
+// (readResponse), and this path read whatever the supplier sent. A native
+// call is bounded by grpc-go's own receive limit instead.
+func (t *grpcRelayTransport) send(ctx context.Context, supplierURL string, relayReqBz []byte, rpcType domain.RPCType, limit int64) ([]byte, error) {
 	host, useTLS, err := grpcTarget(supplierURL)
 	if err != nil {
 		return nil, err
@@ -172,14 +170,14 @@ func (t *grpcRelayTransport) send(ctx context.Context, supplierURL string, relay
 
 	switch t.mode {
 	case GRPCModeWeb:
-		return t.sendWeb(ctx, supplierURL, relayReqBz, rpcType)
+		return t.sendWeb(ctx, supplierURL, relayReqBz, rpcType, limit)
 	case GRPCModeNative:
 		return t.sendNative(ctx, host, useTLS, relayReqBz, rpcType)
 	}
 
 	// Auto: web straight away for a host already known not to speak HTTP/2.
 	if _, known := t.webOnly.Load(host); known {
-		return t.sendWeb(ctx, supplierURL, relayReqBz, rpcType)
+		return t.sendWeb(ctx, supplierURL, relayReqBz, rpcType, limit)
 	}
 
 	resp, err := t.sendNative(ctx, host, useTLS, relayReqBz, rpcType)
@@ -195,7 +193,7 @@ func (t *grpcRelayTransport) send(ctx context.Context, supplierURL string, relay
 		t.logger.Info("gRPC: supplier does not speak HTTP/2, using gRPC-Web for this host",
 			"host", host, "error", err)
 	}
-	return t.sendWeb(ctx, supplierURL, relayReqBz, rpcType)
+	return t.sendWeb(ctx, supplierURL, relayReqBz, rpcType, limit)
 }
 
 // sendNative performs the relay as a real gRPC call over HTTP/2.
@@ -251,7 +249,7 @@ func (t *grpcRelayTransport) conn(host string, useTLS bool) (*grpc.ClientConn, e
 }
 
 // sendWeb performs the relay as a gRPC-Web call over ordinary HTTP/1.1.
-func (t *grpcRelayTransport) sendWeb(ctx context.Context, supplierURL string, relayReqBz []byte, rpcType domain.RPCType) ([]byte, error) {
+func (t *grpcRelayTransport) sendWeb(ctx context.Context, supplierURL string, relayReqBz []byte, rpcType domain.RPCType, limit int64) ([]byte, error) {
 	endpoint := strings.TrimSuffix(supplierURL, "/") + relayServiceMethod
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(string(encodeGRPCFrame(0, relayReqBz))))
@@ -267,7 +265,6 @@ func (t *grpcRelayTransport) sendWeb(ctx context.Context, supplierURL string, re
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	limit := cmp.Or(t.maxWebResponse, DefaultMaxResponseBodyBytes)
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return nil, fmt.Errorf("grpc-web relay: read response: %w", err)

@@ -397,17 +397,28 @@ func readDeclaredLength(contentLength int64, r io.Reader, maxBodyBytes int64) ([
 
 // The per-request cap bounds one body, not how many are held at once: at the
 // 75 MiB default about fourteen uploads fill a 1 GiB pod. So a body past
-// largeBodyThreshold reserves its size out of largeBodyBudget before the rest
-// of it is read, and keeps the reservation until the request is answered. A
-// body under the threshold, which is every ordinary relay, reserves nothing.
+// largeBodyThreshold reserves what it has read out of largeBodyBudget, a
+// threshold at a time and before each is read, and keeps the reservation
+// until the request is answered. A body under the threshold, which is every
+// ordinary relay, reserves nothing.
 //
-// A request that finds the budget spent waits up to largeBodyWait for it, then
-// is answered 503: waiting holds only the threshold it has already read.
+// The reservation follows the bytes that arrived, never the Content-Length:
+// the length is the client's claim, and a connection that declared the cap,
+// sent a megabyte and stalled would hold the claim for the whole read timeout.
+// A stalled connection holds what it sent, rounded up to one threshold.
+//
+// A request that finds the budget spent waits for it, up to largeBodyWait over
+// the whole body, then is answered 503 and gives back what it held.
 const (
 	largeBodyThreshold = 1 << 20
 	// shortcut: a fixed 128 MiB, sized for a 1 GiB pod (bodies are copied into
 	// the signed relay, so count each about three times). Make it config when
 	// a deployment runs with different memory.
+	//
+	// shortcut: uploads that together pass the budget each hold a part of it
+	// and wait on the others, until largeBodyWait sheds them one at a time;
+	// none is admitted whole ahead of the rest. Order them (the oldest body
+	// reserves first) if honest large uploads ever fill the budget.
 	largeBodyBudget = 128 << 20
 	largeBodyWait   = 10 * time.Second
 )
@@ -441,21 +452,47 @@ func readBody(ctx context.Context, req *http.Request, maxBodyBytes int64) (data 
 			return nil, release, err
 		}
 		if buf.Len() == largeBodyThreshold {
-			// What may still come: the declared length when there is one (net/http
-			// stops a server request there), the cap for a chunked body.
-			weight := maxBodyBytes
-			if req.ContentLength > 0 {
-				weight = min(weight, req.ContentLength)
+			var reserved int64
+			release = sync.OnceFunc(func() { largeBodies.Release(reserved) })
+			wait := largeBodyWait
+			reserve := func(n int64) error {
+				if largeBodies.TryAcquire(n) {
+					reserved += n
+					return nil
+				}
+				waitCtx, cancel := context.WithTimeout(ctx, wait)
+				defer cancel()
+				start := time.Now()
+				err := largeBodies.Acquire(waitCtx, n)
+				wait -= time.Since(start)
+				if err != nil {
+					return fmt.Errorf("%w: %w", errLargeBodiesBusy, err)
+				}
+				reserved += n
+				return nil
 			}
-			weight = min(weight, largeBodyBudget)
-			waitCtx, cancel := context.WithTimeout(ctx, largeBodyWait)
-			err := largeBodies.Acquire(waitCtx, weight)
-			cancel()
+
+			err := reserve(largeBodyThreshold)
+			for err == nil {
+				chunk := min(int64(largeBodyThreshold), largeBodyBudget-reserved)
+				if chunk == 0 {
+					// A cap set above the budget: this body holds all of it,
+					// and the rest is read on that reservation.
+					_, err = buf.ReadFrom(limited)
+					break
+				}
+				if err = reserve(chunk); err != nil {
+					break
+				}
+				var n int64
+				n, err = buf.ReadFrom(io.LimitReader(limited, chunk))
+				if n < chunk {
+					largeBodies.Release(chunk - n)
+					reserved -= chunk - n
+					break
+				}
+			}
 			if err != nil {
-				return nil, release, fmt.Errorf("%w: %w", errLargeBodiesBusy, err)
-			}
-			release = sync.OnceFunc(func() { largeBodies.Release(weight) })
-			if _, err := buf.ReadFrom(limited); err != nil {
 				release()
 				return nil, release, err
 			}
