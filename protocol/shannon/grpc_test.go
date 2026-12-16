@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -321,5 +323,87 @@ func TestSendWeb_AnswerOverTheCeilingIsRefused(t *testing.T) {
 	}
 	if _, err := tr.send(context.Background(), server.URL, []byte("req"), domain.RPCTypeGRPC, 8192); err != nil {
 		t.Fatalf("an answer under the ceiling: %v", err)
+	}
+}
+
+// nativeRelayServer is a relay miner's gRPC front door: a real grpc-go server
+// that answers every relay with what answer returns.
+func nativeRelayServer(t *testing.T, answer func() ([]byte, error)) string {
+	t.Helper()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := grpc.NewServer(grpc.ForceServerCodec(rawCodec{}), grpc.UnknownServiceHandler(func(_ any, stream grpc.ServerStream) error {
+		var req []byte
+		if err := stream.RecvMsg(&req); err != nil {
+			return err
+		}
+		resp, err := answer()
+		if err != nil {
+			return err
+		}
+		return stream.SendMsg(&resp)
+	}))
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+	return "http://" + lis.Addr().String()
+}
+
+// A native gRPC answer is bounded by the service's response ceiling, as the
+// HTTP and gRPC-Web paths are. It used to stop at grpc-go's own 4 MiB: an
+// answer over that failed as a transport error and was retried on suppliers
+// that send the same bytes, and a service set below it was not held to it.
+func TestSendNative_AnswerIsBoundedByTheServiceCeiling(t *testing.T) {
+	size := 4096
+	url := nativeRelayServer(t, func() ([]byte, error) { return make([]byte, size), nil })
+	tr := newGRPCRelayTransport(GRPCModeNative, nil, nil)
+	send := func(limit int64) ([]byte, error) {
+		return tr.send(context.Background(), url, []byte("req"), domain.RPCTypeGRPC, limit)
+	}
+
+	if _, err := send(1024); !errors.Is(err, domain.ErrResponseTooLarge) {
+		t.Fatalf("4096 bytes under a 1024 ceiling: err = %v, want ErrResponseTooLarge", err)
+	}
+	if got, err := send(4096); err != nil || len(got) != size {
+		t.Fatalf("an answer exactly at the ceiling: read %d, err = %v", len(got), err)
+	}
+	size = 5 << 20
+	if got, err := send(DefaultMaxResponseBodyBytes); err != nil || len(got) != size {
+		t.Fatalf("5 MiB under the default ceiling: read %d, err = %v", len(got), err)
+	}
+}
+
+// Only grpc-go's own refusal of the answer is an oversized answer. A
+// supplier's rate limit has the same code, and a miner refusing an oversized
+// request sends the same wording with its limit in it: both are failures of
+// that supplier, and stay retryable.
+func TestSendNative_ASuppliersOwnResourceExhaustedIsNotAnOversizedAnswer(t *testing.T) {
+	for _, msg := range []string{
+		"rate limit exceeded",
+		"grpc: received message larger than max (9000000 vs. 4194304)",
+	} {
+		url := nativeRelayServer(t, func() ([]byte, error) { return nil, status.Error(codes.ResourceExhausted, msg) })
+		tr := newGRPCRelayTransport(GRPCModeNative, nil, nil)
+		_, err := tr.send(context.Background(), url, []byte("req"), domain.RPCTypeGRPC, 1024)
+		if err == nil || errors.Is(err, domain.ErrResponseTooLarge) {
+			t.Errorf("supplier status %q: err = %v, want a failure that is not ErrResponseTooLarge", msg, err)
+		}
+	}
+}
+
+// An oversized native answer says nothing about the framing. Its message
+// carries the ceiling, and a ceiling with "505" in it read as "HTTP Version
+// Not Supported": the host was marked gRPC-Web only and the relay sent again.
+func TestSend_AutoDoesNotTakeAnOversizedAnswerForAFramingFailure(t *testing.T) {
+	url := nativeRelayServer(t, func() ([]byte, error) { return make([]byte, 4096), nil })
+	tr := newGRPCRelayTransport(GRPCModeAuto, http.DefaultClient, nil)
+
+	if _, err := tr.send(context.Background(), url, []byte("req"), domain.RPCTypeGRPC, 1505); !errors.Is(err, domain.ErrResponseTooLarge) {
+		t.Fatalf("err = %v, want ErrResponseTooLarge", err)
+	}
+	host, _, _ := grpcTarget(url)
+	if _, marked := tr.webOnly.Load(host); marked {
+		t.Error("a host that answered over HTTP/2 was marked gRPC-Web only")
 	}
 }

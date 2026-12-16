@@ -397,20 +397,23 @@ func readDeclaredLength(contentLength int64, r io.Reader, maxBodyBytes int64) ([
 
 // The per-request cap bounds one body, not how many are held at once: at the
 // 75 MiB default about fourteen uploads fill a 1 GiB pod. So a body past
-// largeBodyThreshold reserves what it has read out of largeBodyBudget, a
-// threshold at a time and before each is read, and keeps the reservation
-// until the request is answered. A body under the threshold, which is every
-// ordinary relay, reserves nothing.
+// largeBodyThreshold reserves what it has read out of largeBodyBudget: the
+// threshold once it has read that much, then a largeBodyChunk before each one
+// is read. It keeps the reservation until the request is answered. A body
+// under the threshold, which is every ordinary relay, reserves nothing.
 //
 // The reservation follows the bytes that arrived, never the Content-Length:
 // the length is the client's claim, and a connection that declared the cap,
 // sent a megabyte and stalled would hold the claim for the whole read timeout.
-// A stalled connection holds what it sent, rounded up to one threshold.
+// A stalled connection holds what it sent, rounded up to one chunk.
 //
 // A request that finds the budget spent waits for it, up to largeBodyWait over
 // the whole body, then is answered 503 and gives back what it held.
 const (
 	largeBodyThreshold = 1 << 20
+	// What a body reserves ahead of the bytes. At a whole threshold a
+	// connection that sent the threshold and stalled held twice what it sent.
+	largeBodyChunk = 64 << 10
 	// shortcut: a fixed 128 MiB, sized for a 1 GiB pod (bodies are copied into
 	// the signed relay, so count each about three times). Make it config when
 	// a deployment runs with different memory.
@@ -419,6 +422,13 @@ const (
 	// and wait on the others, until largeBodyWait sheds them one at a time;
 	// none is admitted whole ahead of the rest. Order them (the oldest body
 	// reserves first) if honest large uploads ever fill the budget.
+	//
+	// shortcut: the budget bounds memory and is not a share per client.
+	// Uploads of about its own size per read timeout (128 MiB a minute by
+	// default, over any number of connections) keep every body of the
+	// threshold or more on 503. A share per client would have to admit one
+	// body at the cap, 75 MiB of the 128, so two addresses would fill it the
+	// same way; limit what a client may upload in front of this if it is seen.
 	largeBodyBudget = 128 << 20
 	largeBodyWait   = 10 * time.Second
 )
@@ -474,7 +484,7 @@ func readBody(ctx context.Context, req *http.Request, maxBodyBytes int64) (data 
 
 			err := reserve(largeBodyThreshold)
 			for err == nil {
-				chunk := min(int64(largeBodyThreshold), largeBodyBudget-reserved)
+				chunk := min(int64(largeBodyChunk), largeBodyBudget-reserved)
 				if chunk == 0 {
 					// A cap set above the budget: this body holds all of it,
 					// and the rest is read on that reservation.

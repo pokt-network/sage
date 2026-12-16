@@ -289,9 +289,9 @@ func TestReadBody_AStalledUploadHoldsWhatItSentNotWhatItDeclared(t *testing.T) {
 	<-body.stalled
 
 	// The threshold it crossed, and the one chunk it has started on.
-	const held = 2 * largeBodyThreshold
+	const held = largeBodyThreshold + largeBodyChunk
 	if !largeBodies.TryAcquire(largeBodyBudget - held) {
-		t.Error("a stalled upload that sent about a megabyte holds more than two thresholds of the budget")
+		t.Error("a stalled upload that sent about a megabyte holds more than that and one chunk of the budget")
 	} else {
 		largeBodies.Release(largeBodyBudget - held)
 	}

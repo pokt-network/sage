@@ -373,35 +373,65 @@ func TestManager_AReleaseIsNotUndoneByAPollResendingTheBan(t *testing.T) {
 	assert.Empty(t, domains(ap.last()))
 }
 
-// hungBackend never answers a Load: it returns when the caller gives up.
+// hungBackend never answers: each call returns when its caller gives up.
+// loading gets the time the caller allowed a Load.
 type hungBackend struct {
 	*MemoryBackend
-	loading chan struct{}
+	loading chan time.Duration
 }
 
 func (b *hungBackend) Load(ctx context.Context) ([]Entry, error) {
-	b.loading <- struct{}{}
+	deadline, _ := ctx.Deadline()
+	b.loading <- time.Until(deadline)
 	<-ctx.Done()
 	return nil, ctx.Err()
 }
 
-// An admin write waits for a poll in progress, so a poll gives up on a backend
-// that does not answer: the ban still lands on this replica.
-func TestManager_AHungPollDoesNotHoldAnAdminWrite(t *testing.T) {
+func (b *hungBackend) Save(ctx context.Context, _ Entry) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (b *hungBackend) Delete(ctx context.Context, _ string) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// An admin write waits for the lock before it applies on this replica, so
+// nothing holds the lock on a backend that does not answer: a poll gives up
+// in half its interval, which leaves the lock free before the next one, and
+// an admin write gives up the same way with its change still in force here.
+func TestManager_AHungBackendDoesNotHoldTheWriteLock(t *testing.T) {
+	const interval = 200 * time.Millisecond
 	ap := &fakeApplier{}
-	be := &hungBackend{MemoryBackend: NewMemoryBackend(), loading: make(chan struct{}, 1)}
-	m := New(ap, be, nil, WithPollInterval(50*time.Millisecond))
+	be := &hungBackend{MemoryBackend: NewMemoryBackend(), loading: make(chan time.Duration, 1)}
+	m := New(ap, be, nil, WithPollInterval(interval))
 
 	go func() { _ = m.reload(context.Background()) }()
-	<-be.loading
-
-	set := make(chan error, 1)
-	go func() { set <- m.Set(context.Background(), Entry{Domain: "x.example"}) }()
-	select {
-	case err := <-set:
-		require.NoError(t, err)
-	case <-time.After(5 * time.Second):
-		t.Fatal("Set is still waiting on a poll whose backend does not answer")
+	if allowed := <-be.loading; allowed > interval/2 {
+		t.Errorf("a poll allows its backend %v; over half the %v interval, polls on a hung backend run back to back and the lock is never free", allowed, interval)
 	}
-	assert.Equal(t, []string{"x.example"}, domains(ap.last()))
+
+	// Two admin writes, neither with a deadline of its own.
+	done := make(chan error, 2)
+	go func() { done <- m.Set(context.Background(), Entry{Domain: "x.example"}) }()
+	go func() { done <- m.Set(context.Background(), Entry{Domain: "y.example"}) }()
+	for range 2 {
+		select {
+		case err := <-done:
+			require.ErrorIs(t, err, ErrPropagation)
+		case <-time.After(5 * time.Second):
+			t.Fatal("an admin write is still holding the lock on a backend that does not answer")
+		}
+	}
+	assert.Equal(t, []string{"x.example", "y.example"}, domains(ap.last()))
+
+	go func() { done <- m.Release(context.Background(), "x.example") }()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, ErrPropagation)
+	case <-time.After(5 * time.Second):
+		t.Fatal("a release is still holding the lock on a backend that does not answer")
+	}
+	assert.Equal(t, []string{"y.example"}, domains(ap.last()))
 }

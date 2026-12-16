@@ -58,9 +58,12 @@ type Manager struct {
 	// writeMu is held across a whole Set, Release or poll, backend calls
 	// included, so the three never interleave. A poll that was sending an
 	// owed ban again while an admin released it used to write the ban back
-	// after the release had landed, and every replica took it up again. The
-	// wait it costs an admin write is one poll, which reload bounds to
-	// pollInterval.
+	// after the release had landed, and every replica took it up again.
+	//
+	// An admin write waits for the lock before it applies even here, so every
+	// backend call made under it runs on bound's deadline: the wait is half a
+	// poll interval for a poll in progress, and as much again for each admin
+	// write queued ahead.
 	writeMu sync.Mutex
 	// unsent is the writes this replica applied and the backend did not
 	// take, by domain; writeMu guards it. Each poll sends them again and lays
@@ -108,6 +111,18 @@ func (m *Manager) resend(ctx context.Context) {
 		}
 		delete(m.unsent, domain)
 	}
+}
+
+// bound puts a deadline of half a poll interval on a backend call made under
+// writeMu. Without one a Redis that accepts and never answers held the lock
+// for the client's own retries (four reads of 3 s by default); at the whole
+// interval one poll ran into the next and the lock was never free. The memory
+// backend has no interval and cannot hang.
+func (m *Manager) bound(ctx context.Context) (context.Context, context.CancelFunc) {
+	if m.pollInterval <= 0 {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, m.pollInterval/2)
 }
 
 // Option configures a Manager.
@@ -206,6 +221,8 @@ func (m *Manager) Set(ctx context.Context, e Entry) error {
 	}
 	m.mu.Unlock()
 
+	ctx, cancel := m.bound(ctx)
+	defer cancel()
 	return m.settle(e.Domain, unsentWrite{entry: e}, m.backend.Save(ctx, e))
 }
 
@@ -230,6 +247,8 @@ func (m *Manager) Release(ctx context.Context, domain string) error {
 	}
 	m.mu.Unlock()
 
+	ctx, cancel := m.bound(ctx)
+	defer cancel()
 	return m.settle(domain, unsentWrite{release: true}, m.backend.Delete(ctx, domain))
 }
 
@@ -265,14 +284,8 @@ func (m *Manager) Len() int {
 func (m *Manager) reload(ctx context.Context) error {
 	m.writeMu.Lock()
 	defer m.writeMu.Unlock()
-	if m.pollInterval > 0 {
-		// An admin write waits for this lock before it applies even here. A
-		// Redis that accepts and never answers holds one command for the
-		// client's retries (four reads of 3 s by default), and a poll is two.
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, m.pollInterval)
-		defer cancel()
-	}
+	ctx, cancel := m.bound(ctx)
+	defer cancel()
 	m.resend(ctx)
 	loaded, err := m.backend.Load(ctx)
 	if err != nil {

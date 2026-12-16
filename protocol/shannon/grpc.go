@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -158,10 +159,11 @@ func (t *grpcRelayTransport) sweepIdleConns(now time.Time) {
 // sent, so re-encoding a decoded message before validating would be checking a
 // signature against something the supplier never actually produced.
 //
-// limit is the service's response ceiling, and it bounds a gRPC-Web answer:
-// the HTTP relay path has had one since a gigabyte answer OOM-killed a pod
-// (readResponse), and this path read whatever the supplier sent. A native
-// call is bounded by grpc-go's own receive limit instead.
+// limit is the service's response ceiling, and it bounds the answer in both
+// framings, as it has on the HTTP relay path since a gigabyte answer
+// OOM-killed a pod (readResponse). gRPC-Web used to read whatever the
+// supplier sent, and native stopped at grpc-go's own 4 MiB whatever the
+// service was set to. An answer past it is domain.ErrResponseTooLarge.
 func (t *grpcRelayTransport) send(ctx context.Context, supplierURL string, relayReqBz []byte, rpcType domain.RPCType, limit int64) ([]byte, error) {
 	host, useTLS, err := grpcTarget(supplierURL)
 	if err != nil {
@@ -172,7 +174,7 @@ func (t *grpcRelayTransport) send(ctx context.Context, supplierURL string, relay
 	case GRPCModeWeb:
 		return t.sendWeb(ctx, supplierURL, relayReqBz, rpcType, limit)
 	case GRPCModeNative:
-		return t.sendNative(ctx, host, useTLS, relayReqBz, rpcType)
+		return t.sendNative(ctx, host, useTLS, relayReqBz, rpcType, limit)
 	}
 
 	// Auto: web straight away for a host already known not to speak HTTP/2.
@@ -180,8 +182,10 @@ func (t *grpcRelayTransport) send(ctx context.Context, supplierURL string, relay
 		return t.sendWeb(ctx, supplierURL, relayReqBz, rpcType, limit)
 	}
 
-	resp, err := t.sendNative(ctx, host, useTLS, relayReqBz, rpcType)
-	if err == nil || !isNotHTTP2(err) {
+	resp, err := t.sendNative(ctx, host, useTLS, relayReqBz, rpcType, limit)
+	// An oversized answer is HTTP/2 working, and its message carries a byte
+	// count that isNotHTTP2's "505" would match.
+	if err == nil || errors.Is(err, domain.ErrResponseTooLarge) || !isNotHTTP2(err) {
 		return resp, err
 	}
 	// Only this one failure means "wrong framing for this front door". Anything
@@ -197,7 +201,7 @@ func (t *grpcRelayTransport) send(ctx context.Context, supplierURL string, relay
 }
 
 // sendNative performs the relay as a real gRPC call over HTTP/2.
-func (t *grpcRelayTransport) sendNative(ctx context.Context, host string, useTLS bool, relayReqBz []byte, rpcType domain.RPCType) ([]byte, error) {
+func (t *grpcRelayTransport) sendNative(ctx context.Context, host string, useTLS bool, relayReqBz []byte, rpcType domain.RPCType, limit int64) ([]byte, error) {
 	conn, err := t.conn(host, useTLS)
 	if err != nil {
 		return nil, err
@@ -209,10 +213,33 @@ func (t *grpcRelayTransport) sendNative(ctx context.Context, host string, useTLS
 	// ForceCodec keeps the wire bytes untouched in both directions; the default
 	// proto codec would decode the response and cost us the exact bytes the
 	// supplier signed.
-	if err := conn.Invoke(ctx, relayServiceMethod, &relayReqBz, &respBz, grpc.ForceCodec(rawCodec{})); err != nil {
+	err = conn.Invoke(ctx, relayServiceMethod, &relayReqBz, &respBz,
+		grpc.ForceCodec(rawCodec{}), grpc.MaxCallRecvMsgSize(int(limit)))
+	if overReceiveLimit(err, limit) {
+		return nil, fmt.Errorf("grpc relay: %w: over %d bytes", domain.ErrResponseTooLarge, limit)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("grpc relay: %w", err)
 	}
 	return respBz, nil
+}
+
+// overReceiveLimit reports whether err is grpc-go refusing an answer over the
+// receive limit this call set. The code alone does not say so: a supplier's
+// rate limit is ResourceExhausted too, and a miner whose server refuses an
+// oversized request sends this very wording with its own limit in it. Both
+// are failures another supplier may not repeat, so only the limit set here
+// counts.
+//
+// shortcut: a ceiling equal to the miner's own receive limit (4 MiB unless
+// the miner changed it) reads the miner's refusal of a request as an
+// oversized answer. Compare the reported
+// length with the request's if that is ever seen.
+func overReceiveLimit(err error, limit int64) bool {
+	st, ok := status.FromError(err)
+	return ok && st.Code() == codes.ResourceExhausted &&
+		strings.HasPrefix(st.Message(), "grpc: received message larger than max (") &&
+		strings.HasSuffix(st.Message(), fmt.Sprintf(" vs. %d)", limit))
 }
 
 // conn returns the cached ClientConn for host, dialing one if needed.
