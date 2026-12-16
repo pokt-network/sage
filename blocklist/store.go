@@ -60,10 +60,13 @@ type Manager struct {
 	// owed ban again while an admin released it used to write the ban back
 	// after the release had landed, and every replica took it up again.
 	//
-	// An admin write waits for the lock before it applies even here, so every
-	// backend call made under it runs on bound's deadline: the wait is half a
-	// poll interval for a poll in progress, and as much again for each admin
-	// write queued ahead.
+	// An admin write waits for the lock before it applies even here, so it
+	// waits out the backend calls ahead of it. Each runs on bound's deadline,
+	// which the Redis client does not keep during a socket read: while Redis
+	// accepts and does not answer, a poll or an admin write holds the lock
+	// until the first read timeout that ends after the deadline, 5 s at the
+	// client's default. The polls then run back to back, and a waiting admin
+	// write can lose the lock to one more of them before its turn.
 	writeMu sync.Mutex
 	// unsent is the writes this replica applied and the backend did not
 	// take, by domain; writeMu guards it. Each poll sends them again and lays
@@ -115,9 +118,16 @@ func (m *Manager) resend(ctx context.Context) {
 
 // bound puts a deadline of half a poll interval on a backend call made under
 // writeMu. Without one a Redis that accepts and never answers held the lock
-// for the client's own retries (four reads of 3 s by default); at the whole
-// interval one poll ran into the next and the lock was never free. The memory
+// for the client's own retries (four reads of 5 s by default). The memory
 // backend has no interval and cannot hang.
+//
+// shortcut: the Redis client looks at the deadline between attempts, not
+// during a socket read, so a call ends at the first read timeout to pass
+// after the deadline and not at the deadline: measured 5 s at the client's
+// defaults and 2 s with read_timeout 2s, each on a 100 ms deadline against
+// a listener that never answers. Give the blocklist a client with
+// ContextTimeoutEnabled when a ban has to apply sooner than that during a
+// Redis hang.
 func (m *Manager) bound(ctx context.Context) (context.Context, context.CancelFunc) {
 	if m.pollInterval <= 0 {
 		return ctx, func() {}

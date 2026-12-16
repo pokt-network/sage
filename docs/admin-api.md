@@ -391,8 +391,11 @@ shared across replicas.
 Bans a domain on every service, for every RPC type or
 only the listed ones, without a redeploy. The domain may also be a supplier
 owner address ("pokt1…"), which bans every endpoint that owner stakes. The ban is permanent until released,
-applies on this replica immediately and, with Redis, reaches every replica
-within its poll interval and survives restarts. Body: {"rpc_types":
+applies on this replica before Redis is written and, with Redis, reaches
+every replica within its poll interval and survives restarts. While Redis
+accepts and does not answer, the ban first waits for the blocklist's Redis
+calls already in progress: up to 10 s at the default Redis read timeout,
+and 5 s more for each admin write ahead of it. Body: {"rpc_types":
 ["websocket"], "reason": "..."}; an empty rpc_types bans every type. A
 domain the config already lists is widened, never narrowed. A ban that
 applied here but did not reach Redis is reported in propagation_error with
